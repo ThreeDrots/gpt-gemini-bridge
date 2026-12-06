@@ -24,20 +24,13 @@ jobs:
           unzip ThreeDrots-V21-source.zip -d app
           
           TARGET_DIR=$(find app -name package.json -exec dirname {} \; | head -n 1)
-          echo "Нашли проект в папке: $TARGET_DIR"
           cd "$TARGET_DIR"
           
-          # МАГИЯ: Робот сам вставит нужный флаг в wrangler.jsonc прямо перед тестами!
-          echo "Добавляем nodejs_compat в конфиг..."
-          sed -i '/"compatibility_date"/a\  "compatibility_flags": ["nodejs_compat"],' wrangler.jsonc
+          # 1. Починим wrangler.jsonc
+          node -e "const fs=require('fs'); let c=fs.readFileSync('wrangler.jsonc','utf8'); if(!c.includes('nodejs_compat')){ c=c.replace(/(\"compatibility_date\":\s*\"[^\"]+\",?)/, '\$1\n  \"compatibility_flags\": [\"nodejs_compat\"],'); } fs.writeFileSync('wrangler.jsonc', c);"
           
-          # Показываем, что получилось
-          echo "--- Итоговый wrangler.jsonc ---"
-          cat wrangler.jsonc
-          echo "-------------------------------"
+          # 2. Отключим глючную изоляцию хранилища в тестах
+          node -e "const fs=require('fs'); let c=fs.readFileSync('vitest.config.mjs','utf8'); if(!c.includes('isolatedStorage')){ c=c.replace(/wrangler:\s*\{\s*configPath:\s*\"[^\"]+\"\s*\},?/, '\$&\n        isolatedStorage: false,'); } fs.writeFileSync('vitest.config.mjs', c);"
           
-          echo "Устанавливаем зависимости..."
           npm install
-          
-          echo "Запускаем тесты..."
           npm test
