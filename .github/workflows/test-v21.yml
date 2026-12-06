@@ -1,0 +1,30 @@
+name: V21 tests
+
+on:
+  push:
+    branches:
+      - test-v21
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Unpack V21
+        run: unzip ThreeDrots-V21-source.zip -d .
+
+      - name: Install dependencies
+        working-directory: ThreeDrots-V21
+        run: npm install
+
+      - name: Run tests
+        working-directory: ThreeDrots-V21
+        run: npm test
