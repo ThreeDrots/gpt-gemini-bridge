@@ -18,15 +18,26 @@ jobs:
         with:
           node-version: 20
 
-      - name: Unpack and Test
+      - name: Unpack and Fix
         run: |
           mkdir -p app
           unzip ThreeDrots-V21-source.zip -d app
           
-          # Эта команда сама найдет папку, где лежит package.json
           TARGET_DIR=$(find app -name package.json -exec dirname {} \; | head -n 1)
           echo "Нашли проект в папке: $TARGET_DIR"
-          
           cd "$TARGET_DIR"
+          
+          # МАГИЯ: Робот сам вставит нужный флаг в wrangler.jsonc прямо перед тестами!
+          echo "Добавляем nodejs_compat в конфиг..."
+          sed -i '/"compatibility_date"/a\  "compatibility_flags": ["nodejs_compat"],' wrangler.jsonc
+          
+          # Показываем, что получилось
+          echo "--- Итоговый wrangler.jsonc ---"
+          cat wrangler.jsonc
+          echo "-------------------------------"
+          
+          echo "Устанавливаем зависимости..."
           npm install
+          
+          echo "Запускаем тесты..."
           npm test
