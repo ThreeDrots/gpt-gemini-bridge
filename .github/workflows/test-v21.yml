@@ -57,6 +57,38 @@ jobs:
             npm install
           fi
 
+      - name: Diagnose installed test dependencies
+        working-directory: app/ThreeDrots-V21
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=== Declared versions in package.json ==="
+          node -e "
+            const p = require('./package.json');
+            for (const name of [
+              'vitest',
+              '@cloudflare/vitest-pool-workers',
+              'wrangler',
+              'miniflare',
+              'workerd'
+            ]) {
+              const version =
+                p.devDependencies?.[name] ??
+                p.dependencies?.[name] ??
+                '(not declared directly)';
+              console.log(name + ': ' + version);
+            }
+          "
+
+          echo "=== Actually installed versions ==="
+          npm ls vitest @cloudflare/vitest-pool-workers wrangler miniflare workerd || true
+
+          echo "=== Dependency explanation ==="
+          npm explain @cloudflare/vitest-pool-workers || true
+          npm explain miniflare || true
+          npm explain workerd || true
+
       - name: Add Worker files
         shell: bash
         run: |
