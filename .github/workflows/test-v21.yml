@@ -1,36 +1,151 @@
-name: V21 tests
+name: Three Drots V21 Tests
 
 on:
   push:
     branches:
       - test-v21
+  pull_request:
+    branches:
+      - test-v21
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    name: Coordinator and Worker tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: Unpack and Fix
+      - name: Check repository files
+        shell: bash
         run: |
+          set -euo pipefail
+          test -f ThreeDrots-V21-source.zip || { echo "::error::ZIP archive not found"; exit 1; }
+          test -s src/worker.js || { echo "::error::src/worker.js is missing or empty"; exit 1; }
+          test -s test/worker.test.js || { echo "::error::test/worker.test.js is missing or empty"; exit 1; }
+
+      - name: Extract V21 archive
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p app
-          unzip ThreeDrots-V21-source.zip -d app
-          
-          TARGET_DIR=$(find app -name package.json -exec dirname {} \; | head -n 1)
+          unzip -q ThreeDrots-V21-source.zip -d app
+          TARGET_DIR="app/ThreeDrots-V21"
+          test -d "$TARGET_DIR" || { echo "::error::ThreeDrots-V21 directory not found"; exit 1; }
+          test -f "$TARGET_DIR/package.json" || { echo "::error::package.json not found"; exit 1; }
+          echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        working-directory: app/ThreeDrots-V21
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning::No lock file; using npm install"
+            npm install
+          fi
+
+      - name: Add Worker files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/test"
+          if [ -e "$TARGET_DIR/test/worker.test.js" ] || [ -e "$TARGET_DIR/src/worker.js" ]; then
+            echo "::error::Files already exist in archive. Refusing to overwrite."
+            exit 1
+          fi
+          cp src/worker.js "$TARGET_DIR/src/worker.js"
+          cp test/worker.test.js "$TARGET_DIR/test/worker.test.js"
+
+      - name: Configure nodejs_compat and Vitest
+        shell: bash
+        run: |
+          set -euo pipefail
           cd "$TARGET_DIR"
           
-          # 1. Починим wrangler.jsonc
-          node -e "const fs=require('fs'); let c=fs.readFileSync('wrangler.jsonc','utf8'); if(!c.includes('nodejs_compat')){ c=c.replace(/(\"compatibility_date\":\s*\"[^\"]+\",?)/, '\$1\n  \"compatibility_flags\": [\"nodejs_compat\"],'); } fs.writeFileSync('wrangler.jsonc', c);"
+          npm install \
+            --prefix "$RUNNER_TEMP/jsonc-parser" \
+            --no-save \
+            --package-lock=false \
+            jsonc-parser
+          export NODE_PATH="$RUNNER_TEMP/jsonc-parser/node_modules"
           
-          # 2. Отключим глючную изоляцию хранилища в тестах
-          node -e "const fs=require('fs'); let c=fs.readFileSync('vitest.config.mjs','utf8'); if(!c.includes('isolatedStorage')){ c=c.replace(/wrangler:\s*\{\s*configPath:\s*\"[^\"]+\"\s*\},?/, '\$&\n        isolatedStorage: false,'); } fs.writeFileSync('vitest.config.mjs', c);"
+          node -e "
+            const fs = require('fs');
+            const jsonc = require('jsonc-parser');
+            const file = 'wrangler.jsonc';
+            let content = fs.readFileSync(file, 'utf8');
+            let errors = [];
+            
+            let config = jsonc.parse(content, errors);
+            if (errors.length > 0) {
+              throw new Error('Ошибка парсинга wrangler.jsonc: ' + JSON.stringify(errors));
+            }
+            if (!config || typeof config !== 'object' || Array.isArray(config)) {
+              throw new Error('Корень wrangler.jsonc должен быть объектом!');
+            }
+            
+            if (config.compatibility_flags !== undefined && !Array.isArray(config.compatibility_flags)) {
+              throw new Error('compatibility_flags должен быть массивом!');
+            }
+            
+            if (!config.compatibility_flags || !config.compatibility_flags.includes('nodejs_compat')) {
+              let edits;
+              if (config.compatibility_flags) {
+                const newIndex = config.compatibility_flags.length;
+                edits = jsonc.modify(content, ['compatibility_flags', newIndex], 'nodejs_compat', { formattingOptions: { insertSpaces: true, tabSize: 2 } });
+              } else {
+                edits = jsonc.modify(content, ['compatibility_flags'], ['nodejs_compat'], { formattingOptions: { insertSpaces: true, tabSize: 2 } });
+              }
+              content = jsonc.applyEdits(content, edits);
+              fs.writeFileSync(file, content);
+              console.log('Добавлен nodejs_compat');
+            } else {
+              console.log('nodejs_compat уже присутствует');
+            }
+            
+            const finalContent = fs.readFileSync(file, 'utf8');
+            let verifyErrors = [];
+            const verifyConfig = jsonc.parse(finalContent, verifyErrors);
+            if (verifyErrors.length > 0) {
+              throw new Error('Ошибка после модификации wrangler.jsonc: ' + JSON.stringify(verifyErrors));
+            }
+            
+            if (!verifyConfig || !Array.isArray(verifyConfig.compatibility_flags) || !verifyConfig.compatibility_flags.includes('nodejs_compat')) {
+              throw new Error('Флаг nodejs_compat отсутствует после модификации!');
+            }
+            console.log('Проверка wrangler.jsonc успешно пройдена');
+          "
           
-          npm install
-          npm test
+          cat > vitest.config.mjs <<'EOF'
+          import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
+          export default defineWorkersConfig({
+            test: {
+              poolOptions: {
+                workers: {
+                  wrangler: { configPath: "./wrangler.jsonc" },
+                  isolatedStorage: false,
+                },
+              },
+            },
+          });
+          EOF
+
+      - name: Run all tests
+        working-directory: app/ThreeDrots-V21
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test -- --run
