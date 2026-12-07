@@ -62,12 +62,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/test"
-          if [ -e "$TARGET_DIR/test/worker.test.js" ] || [ -e "$TARGET_DIR/src/worker.js" ]; then
-            echo "::error::Files already exist in archive. Refusing to overwrite."
-            exit 1
-          fi
-          cp src/worker.js "$TARGET_DIR/src/worker.js"
-          cp test/worker.test.js "$TARGET_DIR/test/worker.test.js"
+          cp -f src/worker.js "$TARGET_DIR/src/worker.js"
+          cp -f test/worker.test.js "$TARGET_DIR/test/worker.test.js"
+          echo "Worker files copied from repository root (authoritative source)."
 
       - name: Configure nodejs_compat and Vitest
         shell: bash
