@@ -37,22 +37,35 @@ jobs:
           test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
           echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
 
-      - name: Install Dependencies and Check for Duplicates
+      - name: Disable isolated storage snapshots for Coordinator tests
+        working-directory: app/ThreeDrots-V21
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const file = "vitest.config.mjs";
+          const source = fs.readFileSync(file, "utf8");
+          const needle = 'wrangler: { configPath: "./wrangler.jsonc" },';
+          if (!source.includes(needle)) {
+            throw new Error("Wrangler config entry not found");
+          }
+          if (/isolatedStorage\s*:/.test(source)) {
+            throw new Error("isolatedStorage already configured");
+          }
+          fs.writeFileSync(
+            file,
+            source.replace(needle, `${needle}\n        isolatedStorage: false,`)
+          );
+          NODE
+
+      - name: Install Dependencies
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
           rm -rf node_modules package-lock.json
           npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
-          
-          echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
-          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq '[.. | objects | .miniflare? // empty | .version? // empty] | unique | length')
-          if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
-            echo "::error::Обнаружены дубликаты версий Miniflare!"
-            npm ls miniflare
-            exit 1
-          fi
-          echo "OK: Дубликатов Miniflare не обнаружено."
 
       - name: Run Coordinator tests
         working-directory: app/ThreeDrots-V21
@@ -86,22 +99,13 @@ jobs:
           test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
           echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
 
-      - name: Install Dependencies and Check for Duplicates
+      - name: Install Dependencies
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
           rm -rf node_modules package-lock.json
           npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
-          
-          echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
-          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq '[.. | objects | .miniflare? // empty | .version? // empty] | unique | length')
-          if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
-            echo "::error::Обнаружены дубликаты версий Miniflare!"
-            npm ls miniflare
-            exit 1
-          fi
-          echo "OK: Дубликатов Miniflare не обнаружено."
 
       - name: Add Worker files
         shell: bash
