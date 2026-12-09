@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: Coordinator and Worker tests
+  coordinator-tests:
+    name: Coordinator Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,68 +26,82 @@ jobs:
         with:
           node-version: 20
 
-      - name: Check repository files
+      - name: Extract and Check
         shell: bash
         run: |
           set -euo pipefail
-          test -f ThreeDrots-V21-source.zip || { echo "::error::ZIP archive not found"; exit 1; }
-          test -s src/worker.js || { echo "::error::src/worker.js is missing or empty"; exit 1; }
-          test -s test/worker.test.js || { echo "::error::test/worker.test.js is missing or empty"; exit 1; }
-
-      - name: Extract V21 archive
-        shell: bash
-        run: |
-          set -euo pipefail
+          test -f ThreeDrots-V21-source.zip || { echo "::error::ZIP missing"; exit 1; }
           mkdir -p app
           unzip -q ThreeDrots-V21-source.zip -d app
           TARGET_DIR="app/ThreeDrots-V21"
-          test -d "$TARGET_DIR" || { echo "::error::ThreeDrots-V21 directory not found"; exit 1; }
-          test -f "$TARGET_DIR/package.json" || { echo "::error::package.json not found"; exit 1; }
+          test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
           echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
 
-      - name: Install dependencies
+      - name: Install Dependencies and Check for Duplicates
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            echo "::warning::No lock file; using npm install"
-            npm install
+          rm -rf node_modules package-lock.json
+          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
+          
+          echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
+          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq -r '.. | .version? // empty' | sort -u | wc -l)
+          if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
+            echo "::error::Обнаружены дубликаты версий Miniflare! Это вызовет конфликт Workerd."
+            npm ls miniflare
+            exit 1
           fi
+          echo "OK: Дубликатов Miniflare не обнаружено."
 
-      - name: Diagnose installed test dependencies
+      - name: Run Coordinator tests
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
+          npx vitest run test/coordinator.test.js
 
-          echo "=== Declared versions in package.json ==="
-          node -e "
-            const p = require('./package.json');
-            for (const name of [
-              'vitest',
-              '@cloudflare/vitest-pool-workers',
-              'wrangler',
-              'miniflare',
-              'workerd'
-            ]) {
-              const version =
-                p.devDependencies?.[name] ??
-                p.dependencies?.[name] ??
-                '(not declared directly)';
-              console.log(name + ': ' + version);
-            }
-          "
+  worker-tests:
+    name: Worker Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-          echo "=== Actually installed versions ==="
-          npm ls vitest @cloudflare/vitest-pool-workers wrangler miniflare workerd || true
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
 
-          echo "=== Dependency explanation ==="
-          npm explain @cloudflare/vitest-pool-workers || true
-          npm explain miniflare || true
-          npm explain workerd || true
+      - name: Extract and Check
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s src/worker.js || { echo "::error::src/worker.js missing"; exit 1; }
+          test -s test/worker.test.js || { echo "::error::test/worker.test.js missing"; exit 1; }
+          mkdir -p app
+          unzip -q ThreeDrots-V21-source.zip -d app
+          TARGET_DIR="app/ThreeDrots-V21"
+          test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
+          echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+
+      - name: Install Dependencies and Check for Duplicates
+        working-directory: app/ThreeDrots-V21
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf node_modules package-lock.json
+          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
+          
+          echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
+          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq -r '.. | .version? // empty' | sort -u | wc -l)
+          if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
+            echo "::error::Обнаружены дубликаты версий Miniflare! Это вызовет конфликт Workerd."
+            npm ls miniflare
+            exit 1
+          fi
+          echo "OK: Дубликатов Miniflare не обнаружено."
 
       - name: Add Worker files
         shell: bash
@@ -96,85 +110,10 @@ jobs:
           mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/test"
           cp -f src/worker.js "$TARGET_DIR/src/worker.js"
           cp -f test/worker.test.js "$TARGET_DIR/test/worker.test.js"
-          echo "Worker files copied from repository root (authoritative source)."
 
-      - name: Configure nodejs_compat and Vitest
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$TARGET_DIR"
-          
-          npm install \
-            --prefix "$RUNNER_TEMP/jsonc-parser" \
-            --no-save \
-            --package-lock=false \
-            jsonc-parser
-          export NODE_PATH="$RUNNER_TEMP/jsonc-parser/node_modules"
-          
-          node -e "
-            const fs = require('fs');
-            const jsonc = require('jsonc-parser');
-            const file = 'wrangler.jsonc';
-            let content = fs.readFileSync(file, 'utf8');
-            let errors = [];
-            
-            let config = jsonc.parse(content, errors);
-            if (errors.length > 0) {
-              throw new Error('Ошибка парсинга wrangler.jsonc: ' + JSON.stringify(errors));
-            }
-            if (!config || typeof config !== 'object' || Array.isArray(config)) {
-              throw new Error('Корень wrangler.jsonc должен быть объектом!');
-            }
-            
-            if (config.compatibility_flags !== undefined && !Array.isArray(config.compatibility_flags)) {
-              throw new Error('compatibility_flags должен быть массивом!');
-            }
-            
-            if (!config.compatibility_flags || !config.compatibility_flags.includes('nodejs_compat')) {
-              let edits;
-              if (config.compatibility_flags) {
-                const newIndex = config.compatibility_flags.length;
-                edits = jsonc.modify(content, ['compatibility_flags', newIndex], 'nodejs_compat', { formattingOptions: { insertSpaces: true, tabSize: 2 } });
-              } else {
-                edits = jsonc.modify(content, ['compatibility_flags'], ['nodejs_compat'], { formattingOptions: { insertSpaces: true, tabSize: 2 } });
-              }
-              content = jsonc.applyEdits(content, edits);
-              fs.writeFileSync(file, content);
-              console.log('Добавлен nodejs_compat');
-            } else {
-              console.log('nodejs_compat уже присутствует');
-            }
-            
-            const finalContent = fs.readFileSync(file, 'utf8');
-            let verifyErrors = [];
-            const verifyConfig = jsonc.parse(finalContent, verifyErrors);
-            if (verifyErrors.length > 0) {
-              throw new Error('Ошибка после модификации wrangler.jsonc: ' + JSON.stringify(verifyErrors));
-            }
-            
-            if (!verifyConfig || !Array.isArray(verifyConfig.compatibility_flags) || !verifyConfig.compatibility_flags.includes('nodejs_compat')) {
-              throw new Error('Флаг nodejs_compat отсутствует после модификации!');
-            }
-            console.log('Проверка wrangler.jsonc успешно пройдена');
-          "
-          
-          cat > vitest.config.mjs <<'EOF'
-          import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
-          export default defineWorkersConfig({
-            test: {
-              poolOptions: {
-                workers: {
-                  wrangler: { configPath: "./wrangler.jsonc" },
-                  isolatedStorage: false,
-                },
-              },
-            },
-          });
-          EOF
-
-      - name: Run all tests
+      - name: Run Worker tests
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
-          npm test -- --run
+          npx vitest run test/worker.test.js
