@@ -1,5 +1,4 @@
-
-name: Three Drots V21 Tests
+name: Three Drots V21 Full Tests
 
 on:
   push:
@@ -14,10 +13,11 @@ permissions:
   contents: read
 
 jobs:
-  coordinator-tests:
-    name: Coordinator Tests
+  full-tests:
+    name: Full V21 Validation
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,36 +27,88 @@ jobs:
         with:
           node-version: 20
 
-      - name: Extract and Check
+      - name: Check repository structure and ZIP
         shell: bash
         run: |
           set -euo pipefail
-          test -f ThreeDrots-V21-source.zip || { echo "::error::ZIP missing"; exit 1; }
+
+          for dir in .github/workflows coordinator src test; do
+            test -d "$dir" || {
+              echo "::error::Missing directory: $dir"
+              exit 1
+            }
+          done
+
+          test -s README.md
+          test -s ThreeDrots-V21-source.zip
+          test -s coordinator/client.js
+          test -s src/worker.js
+          test -s test/worker.test.js
+          test -s test/integration.test.js
+
+          echo "Repository files:"
+          find .github/workflows coordinator src test -type f -print
+
+          EXPECTED_SHA="0181b16763d88c13d2fa4a95d2838936466752806c1672d68047c5c68b3102c1"
+          ACTUAL_SHA="$(sha256sum ThreeDrots-V21-source.zip | cut -d ' ' -f 1)"
+
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA" || {
+            echo "::error::ZIP SHA-256 mismatch"
+            exit 1
+          }
+
           mkdir -p app
           unzip -q ThreeDrots-V21-source.zip -d app
+
           TARGET_DIR="app/ThreeDrots-V21"
-          test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
+          test -d "$TARGET_DIR"
+
           echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
 
-      - name: Disable isolated storage snapshots for Coordinator tests
+      - name: Prepare unified test workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$TARGET_DIR/coordinator" "$TARGET_DIR/src" "$TARGET_DIR/test"
+
+          cp coordinator/client.js "$TARGET_DIR/coordinator/client.js"
+          cp src/worker.js "$TARGET_DIR/src/worker.js"
+          cp test/worker.test.js "$TARGET_DIR/test/worker.test.js"
+          cp test/integration.test.js "$TARGET_DIR/test/integration.test.js"
+
+          test -s "$TARGET_DIR/test/coordinator.test.js"
+          test -s "$TARGET_DIR/test/p0.test.js"
+          test -s "$TARGET_DIR/test/worker.test.js"
+          test -s "$TARGET_DIR/test/integration.test.js"
+
+      - name: Configure Workers test storage
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
+
           node --input-type=module <<'NODE'
           import fs from "node:fs";
+
           const file = "vitest.config.mjs";
           const source = fs.readFileSync(file, "utf8");
           const needle = 'wrangler: { configPath: "./wrangler.jsonc" },';
+
           if (!source.includes(needle)) {
             throw new Error("Wrangler config entry not found");
           }
+
           if (/isolatedStorage\s*:/.test(source)) {
-            throw new Error("isolatedStorage already configured");
+            throw new Error("isolatedStorage is already configured");
           }
+
           fs.writeFileSync(
             file,
-            source.replace(needle, `${needle}\n        isolatedStorage: false,`)
+            source.replace(
+              needle,
+              `${needle}\n        isolatedStorage: false,`
+            )
           );
           NODE
 
@@ -65,60 +117,45 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf node_modules package-lock.json
-          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0 @cloudflare/workers-types@4.20241230.0
 
-      - name: Run Coordinator tests
+          npm install --no-audit --no-fund --save-dev --save-exact \
+            @cloudflare/vitest-pool-workers@0.6.2 \
+            wrangler@3.103.0 \
+            @cloudflare/workers-types@4.20241230.0
+
+      - name: Check JavaScript syntax
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
-          npx vitest run test/coordinator.test.js
 
-  worker-tests:
-    name: Worker Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+          find src coordinator test -type f -name "*.js" -print0 |
+            xargs -0 -n 1 node --check
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Extract and Check
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s src/worker.js || { echo "::error::src/worker.js missing"; exit 1; }
-          test -s test/worker.test.js || { echo "::error::test/worker.test.js missing"; exit 1; }
-          mkdir -p app
-          unzip -q ThreeDrots-V21-source.zip -d app
-          TARGET_DIR="app/ThreeDrots-V21"
-          test -d "$TARGET_DIR" || { echo "::error::Directory missing"; exit 1; }
-          echo "TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
-
-      - name: Install Dependencies
+      - name: Run all four test suites
         working-directory: app/ThreeDrots-V21
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf node_modules package-lock.json
-          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0 @cloudflare/workers-types@4.20241230.0
 
-      - name: Add Worker files
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$TARGET_DIR/src" "$TARGET_DIR/test"
-          cp -f src/worker.js "$TARGET_DIR/src/worker.js"
-          cp -f test/worker.test.js "$TARGET_DIR/test/worker.test.js"
+          failed=0
 
-      - name: Run Worker tests
-        working-directory: app/ThreeDrots-V21
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx vitest run test/worker.test.js
+          for suite in \
+            test/coordinator.test.js \
+            test/worker.test.js \
+            test/integration.test.js \
+            test/p0.test.js
+          do
+            echo "::group::Running $suite"
+
+            if npx vitest run "$suite"; then
+              echo "PASS: $suite" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "FAIL: $suite" | tee -a "$GITHUB_STEP_SUMMARY"
+              failed=1
+            fi
+
+            echo "::endgroup::"
+          done
+
+          exit "$failed"
