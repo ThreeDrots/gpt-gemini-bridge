@@ -1,3 +1,4 @@
+
 name: Three Drots V21 Tests
 
 on:
@@ -65,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf node_modules package-lock.json
-          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
+          npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0 @cloudflare/workers-types@4.20241230.0
 
       - name: Run Coordinator tests
         working-directory: app/ThreeDrots-V21
