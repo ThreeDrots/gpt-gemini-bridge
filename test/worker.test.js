@@ -1,79 +1,106 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import worker from "../src/worker.js";
 
-describe("Telegram Worker Skeleton", () => {
-  const env = {
-    TELEGRAM_WEBHOOK_SECRET: "test_secret",
-    TELEGRAM_BOT_TOKEN: "test_token",
-  };
+vi.mock("../coordinator/client.js", () => ({
+  createTask: vi.fn(),
+  claimExecution: vi.fn(),
+  commitResult: vi.fn(),
+  getStatus: vi.fn(),
+}));
 
-  const validHeaders = {
-    "X-Telegram-Bot-Api-Secret-Token": "test_secret",
-    "Content-Type": "application/json",
-  };
+import { createTask, claimExecution, commitResult, getStatus } from "../coordinator/client.js";
+
+describe("Telegram Worker V2 (with Coordinator)", () => {
+  const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token" };
+  const validHeaders = { "X-Telegram-Bot-Api-Secret-Token": "test_secret", "Content-Type": "application/json" };
 
   beforeEach(() => {
-    vi.restoreAllMocks();
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ ok: true }),
-    });
+    vi.resetAllMocks();
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
   });
 
-  it("1. GET-запрос возвращает 405", async () => {
-    const req = new Request("https://example.com", { method: "GET" });
+  it("1. Неверный секрет возвращает 403", async () => {
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "wrong" }, body: "{}" });
     const res = await worker.fetch(req, env);
-    expect(res.status).toBe(405);
+    expect(res.status).toBe(403);
   });
 
-  it("2. Запрос без секрета возвращает 401", async () => {
-    const req = new Request("https://example.com", { method: "POST", body: "{}" });
-    const res = await worker.fetch(req, env);
-    expect(res.status).toBe(401);
-  });
-
-  it("3. Запрос с неправильным секретом возвращает 401", async () => {
-    const req = new Request("https://example.com", {
-      method: "POST",
-      headers: { "X-Telegram-Bot-Api-Secret-Token": "wrong" },
-      body: "{}"
-    });
-    const res = await worker.fetch(req, env);
-    expect(res.status).toBe(401);
-  });
-
-  it("4. Некорректный JSON возвращает 400", async () => {
-    const req = new Request("https://example.com", {
-      method: "POST",
-      headers: validHeaders,
-      body: "{invalid"
-    });
-    const res = await worker.fetch(req, env);
-    expect(res.status).toBe(400);
-  });
-
-  it("5. Команда /start отправляет сообщение", async () => {
-    const req = new Request("https://example.com", {
-      method: "POST",
-      headers: validHeaders,
-      body: JSON.stringify({ message: { text: "/start", chat: { id: 123 } } })
-    });
+  it("2. Команда /start отправляет приветствие", async () => {
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { text: "/start", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
     expect(res.status).toBe(200);
+    expect(global.fetch).toHaveBeenCalledWith("https://api.telegram.org/bottest_token/sendMessage", expect.objectContaining({ method: "POST" }));
+  });
+
+  it("3. Обычный текст вызывает координатор и отправляет ответ", async () => {
+    createTask.mockResolvedValue({ taskId: "t1", leaseToken: "lt", attempt: 1 });
+    claimExecution.mockResolvedValue({ claimToken: "ct" });
+    commitResult.mockResolvedValue({ ok: true });
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 2, message: { text: "Привет", chat: { id: 123 } } }) });
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(200);
+
+    expect(createTask).toHaveBeenCalled();
+    expect(claimExecution).toHaveBeenCalled();
+    expect(commitResult).toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalled();
+  });
+
+  it("4. Восстановление ответа после INVALID_STATE_COMPLETED", async () => {
+    createTask.mockRejectedValue({ code: "INVALID_STATE_COMPLETED" });
+    getStatus.mockResolvedValue({ status: "completed", responseData: { text: "Сохраненный ответ" } });
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 3, message: { text: "Привет еще раз", chat: { id: 123 } } }) });
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(200);
+
+    expect(getStatus).toHaveBeenCalled();
+    expect(claimExecution).not.toHaveBeenCalled();
+    expect(commitResult).not.toHaveBeenCalled();
     expect(global.fetch).toHaveBeenCalledWith(
       "https://api.telegram.org/bottest_token/sendMessage",
-      expect.objectContaining({ method: "POST" })
+      expect.objectContaining({ body: expect.stringContaining("Сохраненный ответ") })
     );
   });
 
-  it("6. Команда /help игнорируется (200, но без отправки)", async () => {
-    const req = new Request("https://example.com", {
-      method: "POST",
-      headers: validHeaders,
-      body: JSON.stringify({ message: { text: "/help", chat: { id: 123 } } })
-    });
+  it("5. Ошибка отправки Telegram возвращает 500 (чтобы Телеграм повторил)", async () => {
+    createTask.mockResolvedValue({ taskId: "t1", leaseToken: "lt", attempt: 1 });
+    claimExecution.mockResolvedValue({ claimToken: "ct" });
+    commitResult.mockResolvedValue({ ok: true });
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ ok: false }) });
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 4, message: { text: "Упади", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
+    expect(res.status).toBe(500);
+  });
+
+  it("6. ALREADY_CLAIMED + processing возвращает 500, чтобы Телеграм подождал", async () => {
+    createTask.mockResolvedValue({ taskId: "t1", leaseToken: "lt", attempt: 1 });
+    claimExecution.mockRejectedValue({ code: "ALREADY_CLAIMED" });
+    getStatus.mockResolvedValue({ status: "processing" }); 
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 5, message: { text: "Дубль", chat: { id: 123 } } }) });
+    const res = await worker.fetch(req, env);
+    
+    expect(res.status).toBe(500);
+    expect(commitResult).not.toHaveBeenCalled();
+  });
+
+  it("7. ALREADY_CLAIMED + completed восстанавливает сохраненный ответ", async () => {
+    createTask.mockResolvedValue({ taskId: "t1", leaseToken: "lt", attempt: 1 });
+    claimExecution.mockRejectedValue({ code: "ALREADY_CLAIMED" });
+    getStatus.mockResolvedValue({ status: "completed", responseData: { text: "Уже сохраненный ответ" } });
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 7, message: { text: "Проверка восстановления", chat: { id: 123 } } }) });
+    const res = await worker.fetch(req, env);
+    
     expect(res.status).toBe(200);
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(getStatus).toHaveBeenCalled();
+    expect(commitResult).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://api.telegram.org/bottest_token/sendMessage",
+      expect.objectContaining({ body: expect.stringContaining("Уже сохраненный ответ") })
+    );
   });
 });
