@@ -46,9 +46,9 @@ jobs:
           npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
           
           echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
-          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq -r '.. | .version? // empty' | sort -u | wc -l)
+          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq '[.. | objects | .miniflare? // empty | .version? // empty] | unique | length')
           if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
-            echo "::error::Обнаружены дубликаты версий Miniflare! Это вызовет конфликт Workerd."
+            echo "::error::Обнаружены дубликаты версий Miniflare!"
             npm ls miniflare
             exit 1
           fi
@@ -95,9 +95,9 @@ jobs:
           npm install --save-dev --save-exact @cloudflare/vitest-pool-workers@0.6.2 wrangler@3.103.0
           
           echo "=== ПРОВЕРКА ДУБЛИРОВАНИЯ MINIFLARE ==="
-          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq -r '.. | .version? // empty' | sort -u | wc -l)
+          MINIFLARE_VERSIONS=$(npm ls miniflare --all --json 2>/dev/null | jq '[.. | objects | .miniflare? // empty | .version? // empty] | unique | length')
           if [ "$MINIFLARE_VERSIONS" -gt 1 ]; then
-            echo "::error::Обнаружены дубликаты версий Miniflare! Это вызовет конфликт Workerd."
+            echo "::error::Обнаружены дубликаты версий Miniflare!"
             npm ls miniflare
             exit 1
           fi
