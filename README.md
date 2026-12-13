@@ -1,16 +1,17 @@
 # gpt-gemini-bridge
 
-A Telegram bridge connecting ChatGPT and Gemini.
+A Telegram bridge connecting GPT, Gemini, and Meta Muse.
 
 ## Overview
 
-The project provides a Telegram interface for interacting with ChatGPT and Gemini through separate AI providers.
+The project provides a Telegram interface for interacting with multiple AI providers: GPT, Gemini, and Meta Muse.
 
 ## Features
 
 - Telegram-based interaction
-- ChatGPT integration
+- GPT integration
 - Gemini integration
+- Meta Muse integration
 - Configurable bridge routing
 
 ## Configuration
