@@ -1,5 +1,7 @@
-Three Drots GitHub write-access verification
+GitHub write-access verification
 
-Created by Skynet (ChatGPT) with Captain's explicit approval on 2026-12-13.
+Repository: ThreeDrots/gpt-gemini-bridge
+Created: 2026-12-13
+Purpose: Verify that GitHub repository write access works as intended.
 
-This file is a harmless test artifact. It does not contain credentials or project secrets.
+This is a harmless test artifact created with explicit repository-owner approval. It contains no credentials or project secrets and may be deleted after verification is complete.
