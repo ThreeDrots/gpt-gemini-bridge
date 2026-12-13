@@ -1,0 +1,5 @@
+Three Drots GitHub write-access verification
+
+Created by Skynet (ChatGPT) with Captain's explicit approval on 2026-12-13.
+
+This file is a harmless test artifact. It does not contain credentials or project secrets.
