@@ -27,6 +27,11 @@ export const MODEL_TIMEOUT_DEFAULT_MS = 60000;
 export const MODEL_TIMEOUT_MAX_MS = 180000;
 export const MODEL_MAX_TOKENS_DEFAULT = 1200;
 export const MODEL_MAX_TOKENS_CAP = 4000;
+// Haiku 5.5 adaptive thinking is on by default and thinking tokens count
+// toward max_tokens. Keep a 4000-token Anthropic budget: roughly the normal
+// 1200-token visible answer plus headroom for thinking, instead of letting
+// a small global limit stop after thinking and before any text.
+export const ANTHROPIC_MAX_TOKENS_MIN = 4000;
 export const REPLY_MAX_CHARS_DEFAULT = 24000;
 export const REPLY_MAX_CHARS_CAP = 32768;
 const PREVIOUS_OUTPUT_MAX_CHARS = 3000;
@@ -129,10 +134,14 @@ export async function callChatModel(worker, messages, {
     });
   }
   const anthropic = worker.apiFormat === "anthropic";
+  const workerMaxTokens = anthropic
+    ? Math.max(maxTokens, ANTHROPIC_MAX_TOKENS_MIN)
+    : maxTokens;
   // Gemini 3.8 Flash ignores sampling parameters today and Google says
-  // future generations will reject them with HTTP 400, so temperature is
-  // omitted for Gemini only; other workers keep the low-variance setting.
-  const sampling = worker.id === "gemini" ? {} : { temperature: 0.2 };
+  // future generations will reject them with HTTP 400. Claude Haiku 5.5
+  // rejects non-default temperature/top_p/top_k with HTTP 400 now. Omit
+  // temperature for both; other workers keep the low-variance setting.
+  const sampling = worker.id === "gemini" || anthropic ? {} : { temperature: 0.2 };
   const request = anthropic
     ? {
         url: `${worker.baseUrl}/messages`,
@@ -143,8 +152,7 @@ export async function callChatModel(worker, messages, {
         },
         body: {
           model: worker.model,
-          max_tokens: maxTokens,
-          ...sampling,
+          max_tokens: workerMaxTokens,
           system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n"),
           messages: messages.filter((m) => m.role !== "system"),
         },
@@ -214,13 +222,28 @@ export async function callChatModel(worker, messages, {
 
   const content = extractContent(data, worker);
   if (typeof content !== "string" || content.trim() === "") {
-    throw new ModelProviderError("Model provider returned no content", {
-      code: "MODEL_EMPTY_RESPONSE_UNKNOWN", category: "provider", outcome: "unknown",
-      retryable: true, status: response.status || 0, workerId: worker.id,
-    });
+    const exhaustedThinkingBudget = anthropic && data?.stop_reason === "max_tokens";
+    throw new ModelProviderError(
+      exhaustedThinkingBudget
+        ? "Anthropic exhausted max_tokens before returning text"
+        : "Model provider returned no content",
+      {
+        code: exhaustedThinkingBudget
+          ? "MODEL_MAX_TOKENS_NO_TEXT"
+          : "MODEL_EMPTY_RESPONSE_UNKNOWN",
+        category: "provider", outcome: "unknown",
+        // The paid call completed; do not auto-retry it. A human can rerun
+        // after changing the task or budget.
+        retryable: !exhaustedThinkingBudget,
+        status: response.status || 0, workerId: worker.id,
+      },
+    );
   }
+  const truncated = anthropic && data?.stop_reason === "max_tokens";
   return {
-    text: content.trim(),
+    text: truncated
+      ? `${content.trim()}\n\n[ответ обрезан по лимиту токенов]`
+      : content.trim(),
     model: typeof data?.model === "string" ? data.model : worker.model,
     usage: data?.usage && typeof data.usage === "object" ? data.usage : null,
   };
@@ -333,9 +356,11 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
     } catch (error) {
       const code = error?.code || "MODEL_PROVIDER_UNKNOWN";
       failures.push({ workerId: worker.id, code, outcome: error?.outcome || "unknown" });
-      const unknownNote = error?.outcome === "unknown"
-        ? " Исход вызова неясен, автоматически не повторяю, чтобы не продублировать платный запрос."
-        : "";
+      const unknownNote = code === "MODEL_MAX_TOKENS_NO_TEXT"
+        ? " Бюджет токенов исчерпан до текста (thinking), автоматически не повторяю платный запрос."
+        : error?.outcome === "unknown"
+          ? " Исход вызова неясен, автоматически не повторяю, чтобы не продублировать платный запрос."
+          : "";
       sections.push(`${worker.displayName}: не ответил (${code}).${unknownNote}`);
     }
   }

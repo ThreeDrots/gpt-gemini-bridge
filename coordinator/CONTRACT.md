@@ -219,9 +219,13 @@ if the provider call then fails.
 Provider calls go through one adapter (OpenAI-compatible format for most
 workers; Haiku uses Anthropic's native Messages API because Anthropic
 documents its OpenAI-compatible layer as primarily for testing/comparison,
-not production; Gemini requests omit `temperature`, which the model
-ignores and future Google generations will reject) and are never
-auto-retried: network/timeout/invalid-JSON/5xx outcomes are `unknown`
+not production; Gemini and Haiku requests omit `temperature` — Gemini
+ignores it and future Google generations will reject it, Haiku 5.5
+rejects sampling parameters with HTTP 400 now. Anthropic requests use
+at least 4000 `max_tokens` because Haiku adaptive-thinking tokens count
+toward the limit; a thinking-only `stop_reason=max_tokens` response is
+recorded as `MODEL_MAX_TOKENS_NO_TEXT` with no automatic paid retry)
+and are never auto-retried: network/timeout/invalid-JSON/5xx outcomes are `unknown`
 (the call may have been billed), definite 4xx are classified separately,
 and failures are committed as a user-visible result instead of stranding
 a started execution. Replies up to 32768 chars are stored whole in the

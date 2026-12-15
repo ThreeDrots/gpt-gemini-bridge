@@ -110,11 +110,48 @@ describe("slice3 OpenAI-compatible adapter", () => {
     expect(init.headers["anthropic-version"]).toBe("2023-06-01");
     expect(init.headers.Authorization).toBeUndefined();
     const body = JSON.parse(init.body);
-    expect(body).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 1200, system: "система" });
+    expect(body).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 4000, system: "система" });
+    expect(body).not.toHaveProperty("temperature");
+    expect(body).not.toHaveProperty("top_p");
+    expect(body).not.toHaveProperty("top_k");
     expect(body.messages).toEqual([{ role: "user", content: "задача" }]);
   });
 
-  it("Gemini request omits temperature, other workers keep it", async () => {
+  it("Haiku thinking-only max_tokens response is a specific no-text failure", async () => {
+    const haiku = getConfiguredWorkers({ ANTHROPIC_API_KEY: "ak" })[0];
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      content: [{ type: "thinking", thinking: "", signature: "sig" }],
+      model: "claude-haiku-5-5",
+      stop_reason: "max_tokens",
+      usage: { input_tokens: 10, output_tokens: 4000 },
+    }));
+    await expect(callChatModel(haiku, [{ role: "user", content: "задача" }], { fetchImpl }))
+      .rejects.toMatchObject({
+        code: "MODEL_MAX_TOKENS_NO_TEXT",
+        outcome: "unknown",
+        retryable: false,
+        workerId: "haiku",
+      });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body).max_tokens).toBe(4000);
+  });
+
+  it("Haiku truncated text is marked instead of presented as complete", async () => {
+    const haiku = getConfiguredWorkers({ ANTHROPIC_API_KEY: "ak" })[0];
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      content: [
+        { type: "thinking", thinking: "", signature: "sig" },
+        { type: "text", text: "частичный ответ" },
+      ],
+      model: "claude-haiku-5-5",
+      stop_reason: "max_tokens",
+    }));
+    const result = await callChatModel(haiku, [{ role: "user", content: "задача" }], { fetchImpl });
+    expect(result.text).toContain("частичный ответ");
+    expect(result.text).toContain("[ответ обрезан по лимиту токенов]");
+  });
+
+  it("Gemini and Haiku requests omit temperature, other workers keep it", async () => {
     const gemini = getConfiguredWorkers({ GEMINI_API_KEY: "gk" })[0];
     const fetchImpl = vi.fn(async () => chatOk("ok"));
     await callChatModel(gemini, [{ role: "user", content: "hi" }], { fetchImpl });
