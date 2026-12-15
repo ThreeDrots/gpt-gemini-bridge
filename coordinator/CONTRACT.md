@@ -36,9 +36,12 @@ Atomically accepts a Telegram update, stores the minimal payload
 `inbound_updates` dedup record. The same `updateId` with a different
 `requestHash` is `IDEMPOTENCY_CONFLICT`.
 
-Success data includes `status` (`accepted` or existing `claimed`),
+Success data includes `status` (`accepted`, existing `claimed`, or a delivery
+state `result_ready` / `delivery_unknown` / `delivered` / `delivery_failed`),
 `taskId`, `leaseToken`, `attempt`, `leaseExpiresAt`, `executionDeadline`,
-`claimEpoch`, and `executionStartedAt`.
+`claimEpoch`, and `executionStartedAt`. In a delivery state `leaseToken` and
+`leaseExpiresAt` are `null`: a repeated webhook must not re-execute, it claims
+delivery from the outbox (or does nothing when delivered/failed).
 
 ### `claimExecution` / `recoverClaim`
 
@@ -63,6 +66,9 @@ the immutable `executionDeadline`. Success data returns `status` (exactly
 `claimed`), `leaseExpiresAt`, `claimExpiresAt`, and `executionDeadline`.
 The Worker sends heartbeat every 20 seconds during execution and stops
 before finalize if heartbeat fails; commit fencing remains authoritative.
+`EXECUTION_HEARTBEAT_INTERVAL_MS` is capped at 30 seconds (half the 60-second
+lease/claim TTL), so a misconfigured larger value cannot let the lease die
+between beats.
 
 ### `startExecution`
 
@@ -76,26 +82,80 @@ to accepted by timer.
 
 ### `getRecoveryState`
 
-Returns task status (one of `accepted`, `claimed`, `completed`, `failed`,
+Returns task status (one of `accepted`, `claimed`, `result_ready`,
+`delivery_unknown`, `delivered`, `delivery_failed`, `completed`, `failed`,
 `unknown`), recovery classification, attempt, claim epoch, lease/claim
-expiry, `executionStartedAt`, `executionDeadline`, and payload presence.
+expiry, `executionStartedAt`, `executionDeadline`, payload presence, and the
+outbox `delivery` row (or `null`).
 
 ### `retirePayload`
 
-Deletes the stored payload only after a terminal status and the payload
-retention window. Hash, inbound record, and tombstone remain.
+Deletes the stored payload only after the result is committed
+(`result_ready` or later, or legacy terminal) and the payload retention
+window. Hash, inbound record, outbox row, and tombstone remain.
 
 ### `commitResult`
 
-Success data is the stored `responseData` object. An exact terminal repeat may
-return the same stored object as a cached success.
+Success data is the stored `responseData` object. An exact repeat may return
+the same stored object as a cached success in any later delivery state.
+
+For a deliverable Telegram result (`botScope`, `updateId`,
+`responseData.chatId`, `responseData.text`) commit is **not** terminal: in
+one transaction the task moves `claimed -> result_ready`, history is written
+once, and a `delivery_outbox` row (`pending`) is inserted before any Telegram
+send. `inbound_updates` stays `processing` until delivery is marked.
+Non-deliverable results keep the legacy `completed` terminal state.
+
+### Delivery outbox (slice 2)
+
+Task lifecycle: `result_ready -> delivered`, with `delivery_unknown` when a
+send outcome cannot be proven, and `delivery_failed` for permanent Telegram
+rejection (400/401/403/404). Outbox lifecycle: `pending -> sending ->
+delivered | pending (definite failure) | delivery_unknown (unknown outcome)
+| delivery_failed (permanent)`.
+
+- `claimDelivery` atomically records one attempt before the external send:
+  `deliveryEpoch` and `attemptCount` increment, a fencing `claimToken` and a
+  30-second delivery lease are stored, `lastAttemptStartedAt` is set. Only
+  one sender is claimed; others get `claimed: false` with the current state
+  and no token/text. A due `pending`/`delivery_unknown` row or an expired
+  `sending` lease may be claimed; `previousOutcomeUnknown` is true when the
+  prior attempt may have reached Telegram.
+- `markDelivered` requires the current epoch/token/worker and is called only
+  after Telegram returns success. It moves task and inbound record to
+  delivered/completed. An exact repeat is a cached success. A stale holder
+  from an older epoch is fenced out (403); the current holder may still mark
+  after its lease expires if nobody claimed a newer epoch.
+- `markDeliveryFailed` takes `outcome` (`definite_failure`, `unknown`,
+  `permanent_failure`), a machine `errorCode`, and optional `retryAfterMs`.
+  Definite failure returns to `pending`; unknown becomes
+  `delivery_unknown`; both retry with exponential backoff (5s base, doubling,
+  15-minute cap, `retry_after` honored up to 1 hour). Permanent failure is
+  terminal and never retries.
+- `getDeliveryState` returns `taskId`, `taskStatus`, and the outbox row.
+- Alarm delivers due outbox rows itself (same claim/send/mark transitions)
+  and schedules itself from outbox due/lease times. Expired `sending` rows
+  beyond the alarm batch become `delivery_unknown` due immediately.
+
+**At-least-once, not exactly-once.** Telegram `sendMessage` has no client
+idempotency key. If the process dies after Telegram accepts a message but
+before `markDelivered`, or the mark response is lost, lease expiry retries
+and the user may see a duplicate. The guarantee is the other direction: a
+committed result is never lost, and a `delivered` row is never re-sent.
+Legacy slice-1 `completed` rows have no delivery marker and are not
+backfilled into the outbox, because inventing pending deliveries could
+duplicate messages already sent; a repeat webhook for them is acknowledged
+without a blind re-send.
 
 ### `getStatus`
 
 Success data:
 
-- `status`: one of `processing`, `claimed`, `completed`, `failed`, `unknown`
+- `status`: one of `processing`, `claimed`, `result_ready`,
+  `delivery_unknown`, `delivered`, `delivery_failed`, `completed`, `failed`,
+  `unknown`
 - `responseData`: object or `null`
+- `delivery`: outbox row object or `null`
 
 ## Errors and timeout
 

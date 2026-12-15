@@ -1,0 +1,87 @@
+// Shared Telegram sendMessage classification for Worker and Alarm delivery.
+//
+// Outcome semantics matter for at-least-once delivery:
+// - A Telegram API error response proves this attempt was not accepted:
+//   outcome "definite_failure" (or "permanent_failure" for 400/401/403/404).
+// - Network failure, timeout, invalid JSON, or a 5xx without a parseable
+//   Telegram error proves nothing: Telegram may have accepted the message.
+//   Outcome is "unknown" and a later retry may duplicate the message.
+// Telegram offers no client idempotency key for sendMessage, so exactly-once
+// delivery is impossible across the send/mark-delivered crash window.
+
+export class TelegramSendError extends Error {
+  constructor(message, { outcome = "unknown", errorCode = "TELEGRAM_SEND_UNKNOWN", retryAfterMs = null, status = 0 } = {}) {
+    super(message);
+    this.name = "TelegramSendError";
+    this.outcome = outcome;
+    this.errorCode = errorCode;
+    this.retryAfterMs = retryAfterMs;
+    this.status = status;
+  }
+}
+
+const PERMANENT_STATUSES = new Set([400, 401, 403, 404]);
+
+export async function sendTelegramMessage(env, chatId, messageText, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+  if (!env?.TELEGRAM_BOT_TOKEN) {
+    throw new TelegramSendError("TELEGRAM_BOT_TOKEN is missing", {
+      outcome: "definite_failure",
+      errorCode: "TELEGRAM_BOT_TOKEN_MISSING",
+    });
+  }
+  let response;
+  try {
+    response = await fetchImpl(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text: messageText, disable_web_page_preview: true }),
+      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined,
+    });
+  } catch {
+    throw new TelegramSendError("Telegram send outcome unknown", {
+      outcome: "unknown",
+      errorCode: "TELEGRAM_NETWORK_UNKNOWN",
+    });
+  }
+
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new TelegramSendError("Telegram returned invalid JSON", {
+      outcome: "unknown",
+      errorCode: "TELEGRAM_INVALID_JSON_UNKNOWN",
+      status: response.status || 0,
+    });
+  }
+
+  if (response.ok && result?.ok === true) {
+    const messageId = result?.result?.message_id;
+    return { messageId: Number.isInteger(messageId) ? messageId : null };
+  }
+
+  const status = Number.isInteger(result?.error_code) ? result.error_code : (response.status || 0);
+  const retryAfterSeconds = result?.parameters?.retry_after;
+  const retryAfterMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+    ? Math.ceil(retryAfterSeconds * 1000)
+    : null;
+
+  if (result?.ok === false && status >= 400 && status < 500) {
+    throw new TelegramSendError("Telegram rejected sendMessage", {
+      outcome: PERMANENT_STATUSES.has(status) ? "permanent_failure" : "definite_failure",
+      errorCode: `TELEGRAM_HTTP_${status}`,
+      retryAfterMs,
+      status,
+    });
+  }
+
+  // 5xx or malformed envelope: acceptance cannot be ruled out.
+  throw new TelegramSendError("Telegram send outcome unknown", {
+    outcome: "unknown",
+    errorCode: status ? `TELEGRAM_HTTP_${status}_UNKNOWN` : "TELEGRAM_SEND_UNKNOWN",
+    retryAfterMs,
+    status,
+  });
+}

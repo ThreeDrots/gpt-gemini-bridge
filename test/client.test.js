@@ -88,7 +88,7 @@ describe("Coordinator client contract", () => {
 
     const invalid = envWith(async () => jsonResponse({
       ok: true,
-      data: { status: "delivered", responseData: null },
+      data: { status: "bogus", responseData: null },
     }));
     await expect(getStatus(invalid, { scope: "s", operation: "o", key: "k" })).rejects.toMatchObject({
       code: "INVALID_COORDINATOR_RESPONSE",

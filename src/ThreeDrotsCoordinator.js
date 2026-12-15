@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIGRATIONS, UNKNOWN_RETENTION_MS } from "./migrations.js";
 import { runPreparedExecution } from "./executor.js";
+import { sendTelegramMessage } from "./telegram.js";
 
 const LEASE_MS = 60000;
 const CLAIM_MS = 60000;
@@ -8,6 +9,32 @@ const EXECUTION_DEADLINE_MS = 5 * 60 * 1000;
 const PAYLOAD_INITIAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const PAYLOAD_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000;
 const ALARM_EXECUTOR_ID = "alarm-executor-v1";
+const ALARM_DELIVERY_ID = "alarm-delivery-v1";
+const DELIVERY_LEASE_MS = 30000;
+const DELIVERY_BACKOFF_BASE_MS = 5000;
+const DELIVERY_BACKOFF_CAP_MS = 15 * 60 * 1000;
+const DELIVERY_RESULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function deliveryBackoffMs(attemptCount, retryAfterMs = null) {
+  const exponent = Math.min(Math.max(attemptCount - 1, 0), 10);
+  const exponential = Math.min(DELIVERY_BACKOFF_BASE_MS * (2 ** exponent), DELIVERY_BACKOFF_CAP_MS);
+  const retryAfter = Number.isFinite(retryAfterMs) && retryAfterMs > 0
+    ? Math.min(retryAfterMs, 60 * 60 * 1000)
+    : 0;
+  return Math.max(exponential, retryAfter);
+}
+
+function isDeliverableResult(payload, responseData) {
+  return typeof payload?.botScope === "string" && payload.botScope.trim() !== "" &&
+    Number.isInteger(payload?.updateId) && payload.updateId > 0 &&
+    typeof responseData?.chatId === "string" && responseData.chatId.trim() !== "" &&
+    typeof responseData?.text === "string" && responseData.text.length > 0 &&
+    responseData.text.length <= 4096;
+}
+
+function deliveryIdFor(taskId) {
+  return `delivery_${taskId}`;
+}
 
 export function runMigrations(sql, migrations = MIGRATIONS, migrationNow = Date.now()) {
   if (!Array.isArray(migrations) || migrations.length === 0) {
@@ -215,9 +242,15 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (url.pathname === "/heartbeat" && request.method === "POST") return await this.handleHeartbeat(payload);
       if (url.pathname === "/startExecution" && request.method === "POST") return await this.handleStartExecution(payload);
       if (url.pathname === "/commitResult" && request.method === "POST") return await this.handleCommitResult(payload);
+      if (url.pathname === "/claimDelivery" && request.method === "POST") return await this.handleClaimDelivery(payload);
+      if (url.pathname === "/markDelivered" && request.method === "POST") return await this.handleMarkDelivered(payload);
+      if (url.pathname === "/markDeliveryFailed" && request.method === "POST") return await this.handleMarkDeliveryFailed(payload);
       if (url.pathname === "/retirePayload" && request.method === "POST") return await this.handleRetirePayload(payload);
       if ((url.pathname === "/reconcile" || url.pathname === "/reconcileTask") && request.method === "POST") return await this.handleReconcile(payload);
 
+      if (url.pathname === "/getDeliveryState" && request.method === "GET") {
+        return this.handleGetDeliveryState(url.searchParams);
+      }
       if (url.pathname === "/getRecoveryState" && request.method === "GET") {
         return this.handleGetRecoveryState(url.searchParams);
       }
@@ -231,7 +264,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
 
         const idem = this.ctx.storage.sql.exec(`SELECT status, responseData FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`, scope, operation, key).toArray()[0];
         if (!idem) return new Response(JSON.stringify({ ok: false, error: { code: "NOT_FOUND" } }), { status: 404 });
-        return new Response(JSON.stringify({ ok: true, data: { status: idem.status, responseData: idem.responseData ? JSON.parse(idem.responseData) : null } }), { headers: { "Content-Type": "application/json" } });
+        const delivery = this.deliveryStateRow(scope, operation, key);
+        return new Response(JSON.stringify({ ok: true, data: { status: idem.status, responseData: idem.responseData ? JSON.parse(idem.responseData) : null, delivery } }), { headers: { "Content-Type": "application/json" } });
       }
 
       return new Response(JSON.stringify({ ok: false, error: { code: "NOT_FOUND" } }), { status: 404 });
@@ -270,6 +304,9 @@ export class ThreeDrotsCoordinator extends DurableObject {
             return { ok: true, data: { taskId, leaseToken: lease.leaseToken, attempt: lease.attempt, leaseExpiresAt: lease.leaseExpiresAt }, cached: true };
           }
           if (idem.status === "claimed") return { error: "INVALID_STATE_CLAIMED", status: 409 };
+          if (["result_ready", "delivery_unknown"].includes(idem.status)) return { error: "INVALID_STATE_RESULT_READY", status: 409 };
+          if (idem.status === "delivered") return { error: "INVALID_STATE_DELIVERED", status: 409 };
+          if (idem.status === "delivery_failed") return { error: "INVALID_STATE_DELIVERY_FAILED", status: 409 };
           if (idem.status === "unknown") return { error: "INVALID_STATE_UNKNOWN_REQUIRES_RECONCILE", status: 409 };
           if (idem.status === "completed") return { error: "INVALID_STATE_COMPLETED", status: 409 };
           if (idem.status === "failed") return { error: "INVALID_STATE_FAILED", status: 409 };
@@ -332,7 +369,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (!idem) return { error: "NOT_FOUND", status: 404 };
       if (taskId && idem.taskId !== taskId) return { error: "TASK_MISMATCH", status: 409 };
       if (attempt !== null && idem.attempt !== attempt) return { error: "LEASE_CONFLICT", status: 409 };
-      if (idem.status === "completed") return { error: mode === "claim" ? "ALREADY_COMPLETED" : "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
+      if (idem.status === "completed" || idem.status === "delivered") return { error: mode === "claim" ? "ALREADY_COMPLETED" : "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
+      if (["result_ready", "delivery_unknown", "delivery_failed"].includes(idem.status)) return { error: "INVALID_STATE_RESULT_READY", status: 409 };
       if (idem.status === "failed") return { error: "INVALID_STATE_FAILED", status: 409 };
       if (idem.status === "unknown") return { error: mode === "claim" ? "REQUIRES_RECONCILE" : "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
       if (idem.status !== "processing" && idem.status !== "claimed") {
@@ -537,6 +575,20 @@ export class ThreeDrotsCoordinator extends DurableObject {
           if (idem.requestHash !== requestHash) return { error: "IDEMPOTENCY_CONFLICT", status: 409 };
           if (idem.taskId !== taskId) return { error: "TASK_MISMATCH", status: 409 };
           if (idem.status === "completed") return { error: "INVALID_STATE_COMPLETED", status: 409 };
+          if (["result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(idem.status)) {
+            // Repeated webhook after result commit: do not re-execute. The
+            // caller claims delivery from the outbox (or does nothing when
+            // already delivered / permanently failed).
+            return {
+              ok: true, cached: true,
+              data: {
+                status: idem.status, taskId, leaseToken: null, attempt: idem.attempt,
+                leaseExpiresAt: null, executionDeadline: idem.executionDeadline ?? null,
+                claimEpoch: idem.claimEpoch || 0,
+                executionStartedAt: idem.executionStartedAt ?? null,
+              },
+            };
+          }
           if (idem.status === "failed") return { error: "INVALID_STATE_FAILED", status: 409 };
           if (idem.status === "unknown") return { error: "INVALID_STATE_UNKNOWN_REQUIRES_RECONCILE", status: 409 };
           if (idem.status !== "processing" && idem.status !== "claimed") return { error: "INVALID_STATE_FOR_ACCEPT", status: 409 };
@@ -820,8 +872,13 @@ export class ThreeDrotsCoordinator extends DurableObject {
     const payload = this.ctx.storage.sql.exec(
       `SELECT payloadExpiresAt, terminalAt FROM task_payloads WHERE taskId=?`, idem.taskId,
     ).toArray()[0];
+    const delivery = this.deliveryStateRow(scope, operation, key);
     let classification;
-    if (idem.status === "completed" || idem.status === "failed") classification = "terminal";
+    if (idem.status === "delivered") classification = "delivered";
+    else if (idem.status === "result_ready") classification = "result_ready_delivery_pending";
+    else if (idem.status === "delivery_unknown") classification = "delivery_unknown_retry";
+    else if (idem.status === "delivery_failed") classification = "delivery_failed_terminal";
+    else if (idem.status === "completed" || idem.status === "failed") classification = "terminal";
     else if (idem.status === "unknown") classification = "unknown_reconcile";
     else if (idem.executionStartedAt) classification = "started_no_auto_retry";
     else if (idem.status === "claimed") classification = "lost_claim_recoverable";
@@ -842,6 +899,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
         payloadExpiresAt: payload?.payloadExpiresAt ?? null,
         terminalAt: payload?.terminalAt ?? null,
         responseData: idem.responseData ? parseStoredJson(idem.responseData) : null,
+        delivery,
         now,
       },
     }), { headers: { "Content-Type": "application/json" } });
@@ -866,7 +924,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
           scope, operation, key, taskId,
         ).toArray()[0];
         if (!row) return { ok: true, data: { retired: true, alreadyRetired: true, taskId } };
-        if (!["completed", "failed"].includes(row.status) || !row.terminalAt) {
+        if (!["completed", "failed", "result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(row.status) || !row.terminalAt) {
           return { error: "PAYLOAD_NOT_TERMINAL", status: 409 };
         }
         if (row.payloadExpiresAt > now) return { error: "PAYLOAD_RETENTION_ACTIVE", status: 409 };
@@ -898,8 +956,13 @@ export class ThreeDrotsCoordinator extends DurableObject {
       (claimEpoch === undefined ? null : validateField(claimEpoch, "claimEpoch", "integer")) ||
       validatePair(botScope, updateId) || validateResponseData(responseData) || validateHistoryRecord(historyRecord);
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    if (typeof responseData.text === "string" && responseData.text.length > 4096) {
+      return apiError("RESPONSE_TEXT_TOO_LONG", 400);
+    }
 
-    const terminalContext = makeTerminalContext("commitResult", "completed", payload);
+    const deliverable = isDeliverableResult(payload, responseData);
+    const committedStatus = deliverable ? "result_ready" : "completed";
+    const terminalContext = makeTerminalContext("commitResult", committedStatus, payload);
     const serializedContext = canonicalJson(terminalContext);
     let result;
     try {
@@ -914,7 +977,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
         if (idem.taskId !== taskId) return { error: "TASK_MISMATCH", status: 409 };
         if (idem.requestHash !== requestHash) return { error: "IDEMPOTENCY_CONFLICT", status: 409 };
 
-        if (idem.status === "completed") {
+        if (["completed", "result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(idem.status)) {
           if (typeof idem.terminalContext !== "string") return { error: "TERMINAL_CONTEXT_UNVERIFIABLE", status: 409 };
           const stored = parseStoredJson(idem.responseData);
           if (sameJson(stored, responseData) && sameJson(JSON.parse(idem.terminalContext), terminalContext)) {
@@ -950,14 +1013,16 @@ export class ThreeDrotsCoordinator extends DurableObject {
         }
 
         const updated = this.ctx.storage.sql.exec(
-          `UPDATE idempotency_keys SET status='completed', responseData=?, terminalContext=?, expiresAt=?,
+          `UPDATE idempotency_keys SET status=?, responseData=?, terminalContext=?, expiresAt=?,
              claimToken=NULL, claimedBy=NULL, claimExpiresAt=NULL
            WHERE scope=? AND operation=? AND key=? AND taskId=? AND requestHash=? AND status='claimed'
              AND attempt=? AND claimToken=? AND claimedBy=? AND claimExpiresAt>?
              AND EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId
                AND l.workerId=? AND l.leaseToken=? AND l.attempt=? AND l.leaseExpiresAt>?)
            RETURNING key`,
-          JSON.stringify(responseData), serializedContext, now + 86400000, scope, operation, key, taskId, requestHash,
+          committedStatus, JSON.stringify(responseData), serializedContext,
+          now + (deliverable ? DELIVERY_RESULT_RETENTION_MS : 86400000),
+          scope, operation, key, taskId, requestHash,
           attempt, claimToken, workerId, now, workerId, leaseToken, attempt, now,
         ).toArray();
         if (updated.length !== 1) return { error: "COMMIT_STATE_CHANGED", status: 409 };
@@ -969,7 +1034,22 @@ export class ThreeDrotsCoordinator extends DurableObject {
           ).toArray();
           if (inserted.length !== 1) throw new Error("HISTORY_INSERT_INTEGRITY_FAILURE");
         }
-        if (typeof botScope === "string") {
+        if (deliverable) {
+          // Outbox row and result_ready commit atomically, before any send.
+          const outboxInsert = this.ctx.storage.sql.exec(
+            `INSERT INTO delivery_outbox
+               (deliveryId, scope, operation, key, taskId, botScope, updateId, chatId, text,
+                status, attemptCount, deliveryEpoch, claimToken, claimedBy, claimExpiresAt,
+                nextAttemptAt, lastAttemptStartedAt, lastErrorCode, telegramMessageId,
+                createdAt, updatedAt, deliveredAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, NULL)
+             RETURNING deliveryId`,
+            deliveryIdFor(taskId), scope, operation, key, taskId, botScope, updateId,
+            responseData.chatId, responseData.text, now, now, now,
+          ).toArray();
+          if (outboxInsert.length !== 1) throw new Error("OUTBOX_INSERT_INTEGRITY_FAILURE");
+          // inbound stays 'processing' until markDelivered.
+        } else if (typeof botScope === "string") {
           const dedupUpdate = this.ctx.storage.sql.exec(
             `UPDATE inbound_updates SET status='completed', outcome='applied', updatedAt=?
              WHERE botScope=? AND updateId=? AND status='processing' RETURNING updateId`, now, botScope, updateId,
@@ -981,7 +1061,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
             `UPDATE task_payloads SET terminalAt=?, payloadExpiresAt=? WHERE taskId=?`,
             now, now + PAYLOAD_TERMINAL_RETENTION_MS, taskId,
           );
-          if (typeof botScope !== "string") {
+          if (!deliverable && typeof botScope !== "string") {
             this.ctx.storage.sql.exec(
               `UPDATE inbound_updates SET status='completed', outcome='applied', updatedAt=?
                WHERE taskId=? AND status='processing'`, now, taskId,
@@ -1006,6 +1086,257 @@ export class ThreeDrotsCoordinator extends DurableObject {
     return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
   }
 
+
+  deliveryStateRow(scope, operation, key) {
+    const row = this.ctx.storage.sql.exec(
+      `SELECT deliveryId, taskId, status, attemptCount, deliveryEpoch, claimedBy,
+              claimExpiresAt, nextAttemptAt, lastAttemptStartedAt, lastErrorCode,
+              telegramMessageId, createdAt, updatedAt, deliveredAt
+       FROM delivery_outbox WHERE scope=? AND operation=? AND key=?`,
+      scope, operation, key,
+    ).toArray()[0];
+    return row || null;
+  }
+
+  handleGetDeliveryState(searchParams) {
+    const scope = searchParams.get("scope");
+    const operation = searchParams.get("operation");
+    const key = searchParams.get("key");
+    const v = validateField(scope, "scope") || validateField(operation, "operation") || validateField(key, "key");
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    const idem = this.ctx.storage.sql.exec(
+      `SELECT taskId, status FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`, scope, operation, key,
+    ).toArray()[0];
+    if (!idem) return apiError("NOT_FOUND", 404);
+    return new Response(JSON.stringify({
+      ok: true,
+      data: { taskId: idem.taskId, taskStatus: idem.status, delivery: this.deliveryStateRow(scope, operation, key) },
+    }), { headers: { "Content-Type": "application/json" } });
+  }
+
+  // Claim one delivery attempt. The claim (epoch + token + lease +
+  // attemptCount + lastAttemptStartedAt) is recorded before the external
+  // send, so a crash after Telegram accepts but before markDelivered leaves
+  // a 'sending' row whose lease expiry makes the outcome delivery_unknown
+  // and schedules an at-least-once retry. That retry may duplicate.
+  claimDeliveryTransition({ scope, operation, key, workerId, now = Date.now() }) {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        `SELECT o.*, i.status AS taskStatus FROM delivery_outbox o
+         JOIN idempotency_keys i ON i.scope=o.scope AND i.operation=o.operation AND i.key=o.key AND i.taskId=o.taskId
+         WHERE o.scope=? AND o.operation=? AND o.key=?`, scope, operation, key,
+      ).toArray()[0];
+      if (!row) return { error: "DELIVERY_NOT_FOUND", status: 404 };
+      const base = {
+        deliveryId: row.deliveryId, taskId: row.taskId, chatId: row.chatId,
+        attemptCount: row.attemptCount, deliveryEpoch: row.deliveryEpoch,
+        telegramMessageId: row.telegramMessageId ?? null,
+        deliveredAt: row.deliveredAt ?? null,
+      };
+      if (row.status === "delivered") {
+        return { ok: true, data: { ...base, status: "delivered", claimed: false, nextAttemptAt: null, claimExpiresAt: null } };
+      }
+      if (row.status === "delivery_failed") {
+        return { ok: true, data: { ...base, status: "delivery_failed", claimed: false, nextAttemptAt: null, claimExpiresAt: null, lastErrorCode: row.lastErrorCode ?? null } };
+      }
+      if (row.status === "sending" && Number.isInteger(row.claimExpiresAt) && row.claimExpiresAt > now) {
+        return { ok: true, data: { ...base, status: "sending", claimed: false, nextAttemptAt: row.claimExpiresAt, claimExpiresAt: row.claimExpiresAt } };
+      }
+      if ((row.status === "pending" || row.status === "delivery_unknown") && row.nextAttemptAt > now) {
+        return { ok: true, data: { ...base, status: row.status, claimed: false, nextAttemptAt: row.nextAttemptAt, claimExpiresAt: null } };
+      }
+      const previousOutcomeUnknown = row.status === "delivery_unknown" || row.status === "sending";
+      const deliveryEpoch = row.deliveryEpoch + 1;
+      const attemptCount = row.attemptCount + 1;
+      const claimToken = crypto.randomUUID();
+      const claimExpiresAt = now + DELIVERY_LEASE_MS;
+      const updated = this.ctx.storage.sql.exec(
+        `UPDATE delivery_outbox SET status='sending', attemptCount=?, deliveryEpoch=?,
+           claimToken=?, claimedBy=?, claimExpiresAt=?, lastAttemptStartedAt=?, updatedAt=?
+         WHERE deliveryId=? AND deliveryEpoch=? AND status=?
+         RETURNING deliveryId`,
+        attemptCount, deliveryEpoch, claimToken, workerId, claimExpiresAt, now, now,
+        row.deliveryId, row.deliveryEpoch, row.status,
+      ).toArray();
+      if (updated.length !== 1) return { error: "DELIVERY_CLAIM_CONFLICT", status: 409 };
+      this.ctx.storage.sql.exec(
+        `UPDATE idempotency_keys SET status='result_ready'
+         WHERE scope=? AND operation=? AND key=? AND status IN ('result_ready','delivery_unknown')`,
+        scope, operation, key,
+      );
+      return {
+        ok: true,
+        data: {
+          ...base, status: "sending", claimed: true, text: row.text,
+          attemptCount, deliveryEpoch, claimToken, claimExpiresAt,
+          nextAttemptAt: claimExpiresAt, previousOutcomeUnknown,
+        },
+      };
+    });
+  }
+
+  async handleClaimDelivery(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { scope, operation, key, workerId } = payload;
+    const v = validateField(scope, "scope") || validateField(operation, "operation") ||
+      validateField(key, "key") || validateField(workerId, "workerId");
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    let result;
+    try {
+      result = this.claimDeliveryTransition({ scope, operation, key, workerId });
+    } catch (err) {
+      return this.handleError(err, { scope, operation, key });
+    }
+    if (result.error) return apiError(result.error, result.status);
+    await this.scheduleAlarm();
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  }
+
+  markDeliveredTransition({ scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, telegramMessageId = null, now = Date.now() }) {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        `SELECT * FROM delivery_outbox WHERE scope=? AND operation=? AND key=?`, scope, operation, key,
+      ).toArray()[0];
+      if (!row || row.deliveryId !== deliveryId) return { error: "DELIVERY_NOT_FOUND", status: 404 };
+      if (row.status === "delivered") {
+        if (row.deliveryEpoch === deliveryEpoch &&
+            (telegramMessageId === null || row.telegramMessageId === telegramMessageId)) {
+          return { ok: true, cached: true, data: { status: "delivered", deliveryId, taskId: row.taskId, deliveryEpoch: row.deliveryEpoch, attemptCount: row.attemptCount, telegramMessageId: row.telegramMessageId ?? null, deliveredAt: row.deliveredAt } };
+        }
+        return { error: "DELIVERY_ALREADY_DELIVERED", status: 409 };
+      }
+      if (row.status !== "sending") return { error: "DELIVERY_NOT_SENDING", status: 409 };
+      if (row.deliveryEpoch !== deliveryEpoch || row.claimToken !== claimToken || row.claimedBy !== workerId) {
+        return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      }
+      // Even if the delivery lease expired while Telegram was answering,
+      // the current epoch/token holder may still mark delivered: fencing is
+      // epoch+token, and nobody else has claimed a newer epoch yet. If a
+      // newer epoch exists, the check above rejects this stale holder.
+      const updated = this.ctx.storage.sql.exec(
+        `UPDATE delivery_outbox SET status='delivered', claimToken=NULL, claimedBy=NULL,
+           claimExpiresAt=NULL, telegramMessageId=?, deliveredAt=?, updatedAt=?, lastErrorCode=NULL
+         WHERE deliveryId=? AND status='sending' AND deliveryEpoch=? AND claimToken=? AND claimedBy=?
+         RETURNING deliveryId`,
+        telegramMessageId, now, now, deliveryId, deliveryEpoch, claimToken, workerId,
+      ).toArray();
+      if (updated.length !== 1) return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      const taskUpdated = this.ctx.storage.sql.exec(
+        `UPDATE idempotency_keys SET status='delivered', expiresAt=?
+         WHERE scope=? AND operation=? AND key=? AND status IN ('result_ready','delivery_unknown')
+         RETURNING key`,
+        now + 86400000, scope, operation, key,
+      ).toArray();
+      if (taskUpdated.length !== 1) throw new Error("DELIVERED_TASK_UPDATE_FAILED");
+      this.ctx.storage.sql.exec(
+        `UPDATE inbound_updates SET status='completed', outcome='applied', updatedAt=?
+         WHERE botScope=? AND updateId=? AND status='processing'`,
+        now, row.botScope, row.updateId,
+      );
+      return { ok: true, data: { status: "delivered", deliveryId, taskId: row.taskId, deliveryEpoch, attemptCount: row.attemptCount, telegramMessageId, deliveredAt: now } };
+    });
+  }
+
+  async handleMarkDelivered(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, telegramMessageId } = payload;
+    const v = validateField(scope, "scope") || validateField(operation, "operation") ||
+      validateField(key, "key") || validateField(deliveryId, "deliveryId") ||
+      validateField(workerId, "workerId") || validateField(claimToken, "claimToken") ||
+      validateField(deliveryEpoch, "deliveryEpoch", "integer") ||
+      (telegramMessageId === undefined || telegramMessageId === null ? null : validateField(telegramMessageId, "telegramMessageId", "integer"));
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    let result;
+    try {
+      result = this.markDeliveredTransition({
+        scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch,
+        telegramMessageId: telegramMessageId ?? null,
+      });
+    } catch (err) {
+      return this.handleError(err, { scope, operation, key });
+    }
+    if (result.error) return apiError(result.error, result.status);
+    await this.scheduleAlarm();
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  }
+
+  markDeliveryFailedTransition({ scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, outcome, errorCode, retryAfterMs = null, now = Date.now() }) {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        `SELECT * FROM delivery_outbox WHERE scope=? AND operation=? AND key=?`, scope, operation, key,
+      ).toArray()[0];
+      if (!row || row.deliveryId !== deliveryId) return { error: "DELIVERY_NOT_FOUND", status: 404 };
+      if (row.status === "delivered") return { error: "DELIVERY_ALREADY_DELIVERED", status: 409 };
+      if (row.status !== "sending") return { error: "DELIVERY_NOT_SENDING", status: 409 };
+      if (row.deliveryEpoch !== deliveryEpoch || row.claimToken !== claimToken || row.claimedBy !== workerId) {
+        return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      }
+      const permanent = outcome === "permanent_failure";
+      const unknown = outcome === "unknown";
+      const nextStatus = permanent ? "delivery_failed" : (unknown ? "delivery_unknown" : "pending");
+      const taskStatus = permanent ? "delivery_failed" : (unknown ? "delivery_unknown" : "result_ready");
+      const backoffMs = permanent ? null : deliveryBackoffMs(row.attemptCount, retryAfterMs);
+      const nextAttemptAt = permanent ? now : now + backoffMs;
+      const updated = this.ctx.storage.sql.exec(
+        `UPDATE delivery_outbox SET status=?, claimToken=NULL, claimedBy=NULL, claimExpiresAt=NULL,
+           nextAttemptAt=?, lastErrorCode=?, updatedAt=?
+         WHERE deliveryId=? AND status='sending' AND deliveryEpoch=? AND claimToken=? AND claimedBy=?
+         RETURNING deliveryId`,
+        nextStatus, nextAttemptAt, errorCode, now, deliveryId, deliveryEpoch, claimToken, workerId,
+      ).toArray();
+      if (updated.length !== 1) return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      this.ctx.storage.sql.exec(
+        `UPDATE idempotency_keys SET status=?, expiresAt=?
+         WHERE scope=? AND operation=? AND key=? AND status IN ('result_ready','delivery_unknown')`,
+        taskStatus, permanent ? now + 86400000 : now + DELIVERY_RESULT_RETENTION_MS,
+        scope, operation, key,
+      );
+      if (permanent) {
+        this.ctx.storage.sql.exec(
+          `UPDATE inbound_updates SET status='failed', outcome='failed', updatedAt=?
+           WHERE botScope=? AND updateId=? AND status='processing'`,
+          now, row.botScope, row.updateId,
+        );
+      }
+      return {
+        ok: true,
+        data: {
+          status: nextStatus, deliveryId, taskId: row.taskId, deliveryEpoch,
+          attemptCount: row.attemptCount, nextAttemptAt: permanent ? null : nextAttemptAt,
+          backoffMs, lastErrorCode: errorCode,
+        },
+      };
+    });
+  }
+
+  async handleMarkDeliveryFailed(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, outcome, errorCode, retryAfterMs } = payload;
+    const v = validateField(scope, "scope") || validateField(operation, "operation") ||
+      validateField(key, "key") || validateField(deliveryId, "deliveryId") ||
+      validateField(workerId, "workerId") || validateField(claimToken, "claimToken") ||
+      validateField(deliveryEpoch, "deliveryEpoch", "integer") ||
+      (!["definite_failure", "unknown", "permanent_failure"].includes(outcome) ? "Invalid outcome" : null) ||
+      (typeof errorCode !== "string" || !/^[A-Z0-9_]{1,80}$/.test(errorCode) ? "Invalid errorCode" : null) ||
+      (retryAfterMs === undefined || retryAfterMs === null || (Number.isFinite(retryAfterMs) && retryAfterMs >= 0) ? null : "Invalid retryAfterMs");
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    let result;
+    try {
+      result = this.markDeliveryFailedTransition({
+        scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch,
+        outcome, errorCode, retryAfterMs: retryAfterMs ?? null,
+      });
+    } catch (err) {
+      return this.handleError(err, { scope, operation, key });
+    }
+    if (result.error) return apiError(result.error, result.status);
+    await this.scheduleAlarm();
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  }
+
   async handleReconcile(payload) {
     const vp = validatePayload(payload);
     if (vp) return apiError("INVALID_PAYLOAD", 400);
@@ -1018,8 +1349,12 @@ export class ThreeDrotsCoordinator extends DurableObject {
       validateHistoryRecord(historyRecord);
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
     if (actualOutcome !== "applied" && actualOutcome !== "failed") return apiError("INVALID_OUTCOME", 400);
+    if (actualOutcome === "applied" && typeof resolvedData?.text === "string" && resolvedData.text.length > 4096) {
+      return apiError("RESPONSE_TEXT_TOO_LONG", 400);
+    }
 
-    const nextStatus = actualOutcome === "applied" ? "completed" : "failed";
+    const deliverable = actualOutcome === "applied" && isDeliverableResult(payload, resolvedData);
+    const nextStatus = actualOutcome === "applied" ? (deliverable ? "result_ready" : "completed") : "failed";
     const nextData = actualOutcome === "applied" ? resolvedData : normalizedFailure;
     const terminalContext = makeTerminalContext("reconcile", nextStatus, payload);
     const serializedContext = canonicalJson(terminalContext);
@@ -1038,11 +1373,13 @@ export class ThreeDrotsCoordinator extends DurableObject {
         }
         if (idem.taskId !== taskId || idem.requestHash !== requestHash) return { error: "INVALID_RECOVERY_IDENTITY", status: 409 };
 
-        if (idem.status === "completed" || idem.status === "failed") {
+        if (["completed", "failed", "result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(idem.status)) {
           if (typeof idem.terminalContext !== "string") return { error: "TERMINAL_CONTEXT_UNVERIFIABLE", status: 409 };
           let stored;
           try { stored = parseStoredJson(idem.responseData); } catch { return { error: "STORED_RESULT_INVALID", status: 500 }; }
-          if (idem.status === nextStatus && sameJson(stored, nextData) && sameJson(JSON.parse(idem.terminalContext), terminalContext)) {
+          const statusMatches = idem.status === nextStatus ||
+            (deliverable && ["result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(idem.status));
+          if (statusMatches && sameJson(stored, nextData) && sameJson(JSON.parse(idem.terminalContext), terminalContext)) {
             return { ok: true, data: stored, cached: true };
           }
           return { error: "IDEMPOTENCY_CONFLICT", status: 409 };
@@ -1072,7 +1409,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
              AND (claimExpiresAt IS NULL OR claimExpiresAt<=?)
              AND NOT EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId AND l.leaseExpiresAt>?)
            RETURNING key`,
-          nextStatus, JSON.stringify(nextData), serializedContext, now + 86400000,
+          nextStatus, JSON.stringify(nextData), serializedContext,
+          now + (deliverable ? DELIVERY_RESULT_RETENTION_MS : 86400000),
           scope, operation, key, taskId, requestHash, idem.status, now, now,
         ).toArray();
         if (updated.length !== 1) return { error: "RECONCILE_STATE_CHANGED", status: 409 };
@@ -1084,7 +1422,20 @@ export class ThreeDrotsCoordinator extends DurableObject {
           ).toArray();
           if (inserted.length !== 1) throw new Error("HISTORY_INSERT_INTEGRITY_FAILURE");
         }
-        if (typeof botScope === "string") {
+        if (deliverable) {
+          const outboxInsert = this.ctx.storage.sql.exec(
+            `INSERT INTO delivery_outbox
+               (deliveryId, scope, operation, key, taskId, botScope, updateId, chatId, text,
+                status, attemptCount, deliveryEpoch, claimToken, claimedBy, claimExpiresAt,
+                nextAttemptAt, lastAttemptStartedAt, lastErrorCode, telegramMessageId,
+                createdAt, updatedAt, deliveredAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, NULL)
+             RETURNING deliveryId`,
+            deliveryIdFor(taskId), scope, operation, key, taskId, botScope, updateId,
+            resolvedData.chatId, resolvedData.text, now, now, now,
+          ).toArray();
+          if (outboxInsert.length !== 1) throw new Error("OUTBOX_INSERT_INTEGRITY_FAILURE");
+        } else if (typeof botScope === "string") {
           const dedupUpdate = this.ctx.storage.sql.exec(
             `UPDATE inbound_updates SET status=?, outcome=?, updatedAt=?
              WHERE botScope=? AND updateId=? AND status='processing' RETURNING updateId`,
@@ -1100,7 +1451,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
             `UPDATE task_payloads SET terminalAt=?, payloadExpiresAt=? WHERE taskId=?`,
             now, now + PAYLOAD_TERMINAL_RETENTION_MS, taskId,
           );
-          if (typeof botScope !== "string") {
+          if (!deliverable && typeof botScope !== "string") {
             this.ctx.storage.sql.exec(
               `UPDATE inbound_updates SET status=?, outcome=?, updatedAt=?
                WHERE taskId=? AND status IN ('processing','unknown')`,
@@ -1227,12 +1578,73 @@ export class ThreeDrotsCoordinator extends DurableObject {
     }
   }
 
+
+  async deliverDueOutbox(now = Date.now()) {
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT scope, operation, key, taskId FROM delivery_outbox
+       WHERE (status IN ('pending','delivery_unknown') AND nextAttemptAt<=?)
+          OR (status='sending' AND (claimExpiresAt IS NULL OR claimExpiresAt<=?))
+       ORDER BY nextAttemptAt ASC
+       LIMIT 10`, now, now,
+    ).toArray();
+    for (const row of rows) {
+      const claimed = this.claimDeliveryTransition({
+        scope: row.scope, operation: row.operation, key: row.key,
+        workerId: ALARM_DELIVERY_ID, now: Date.now(),
+      });
+      if (claimed.error || !claimed.data?.claimed) continue;
+      const delivery = claimed.data;
+      try {
+        const sent = await sendTelegramMessage(this.env, delivery.chatId, delivery.text);
+        const marked = this.markDeliveredTransition({
+          scope: row.scope, operation: row.operation, key: row.key,
+          deliveryId: delivery.deliveryId, workerId: ALARM_DELIVERY_ID,
+          claimToken: delivery.claimToken, deliveryEpoch: delivery.deliveryEpoch,
+          telegramMessageId: sent.messageId,
+        });
+        if (marked.error) {
+          // Send succeeded but marking was fenced out (a newer epoch owns
+          // delivery now). The newer attempt may duplicate; that is the
+          // documented at-least-once window, not a lost result.
+          this.safeLog("DELIVERY_MARK_FENCED", { scope: row.scope, operation: row.operation, taskId: row.taskId });
+        }
+      } catch (err) {
+        const failed = this.markDeliveryFailedTransition({
+          scope: row.scope, operation: row.operation, key: row.key,
+          deliveryId: delivery.deliveryId, workerId: ALARM_DELIVERY_ID,
+          claimToken: delivery.claimToken, deliveryEpoch: delivery.deliveryEpoch,
+          outcome: err?.outcome || "unknown",
+          errorCode: /^[A-Z0-9_]{1,80}$/.test(err?.errorCode || "") ? err.errorCode : "TELEGRAM_SEND_UNKNOWN",
+          retryAfterMs: err?.retryAfterMs ?? null,
+        });
+        if (failed.error) {
+          this.safeLog("DELIVERY_MARK_FENCED", { scope: row.scope, operation: row.operation, taskId: row.taskId });
+        }
+      }
+    }
+  }
+
   async alarm() {
     const now = Date.now();
     const diagnostics = [];
     await this.recoverDueExecutions(now);
+    await this.deliverDueOutbox(Date.now());
     try {
       this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec(
+          `UPDATE delivery_outbox SET status='delivery_unknown', claimToken=NULL, claimedBy=NULL,
+             claimExpiresAt=NULL, nextAttemptAt=?, lastErrorCode='DELIVERY_CLAIM_EXPIRED_UNKNOWN', updatedAt=?
+           WHERE status='sending' AND (claimExpiresAt IS NULL OR claimExpiresAt<=?)`, now, now, now,
+        );
+        this.ctx.storage.sql.exec(
+          `UPDATE idempotency_keys SET status='delivery_unknown'
+           WHERE status='result_ready' AND EXISTS (
+             SELECT 1 FROM delivery_outbox o
+             WHERE o.scope=idempotency_keys.scope AND o.operation=idempotency_keys.operation
+               AND o.key=idempotency_keys.key AND o.status='delivery_unknown'
+               AND o.lastErrorCode='DELIVERY_CLAIM_EXPIRED_UNKNOWN'
+           )`,
+        );
         this.ctx.storage.sql.exec(
           `UPDATE idempotency_keys SET status='unknown', unknownSince=COALESCE(unknownSince, ?),
              unknownExpiresAt=COALESCE(unknownExpiresAt, ?), claimToken=NULL, claimedBy=NULL, claimExpiresAt=NULL
@@ -1311,7 +1723,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
 
         const expiredTerminal = this.ctx.storage.sql.exec(
           `SELECT scope, operation, key, taskId, requestHash, status, terminalContext
-           FROM idempotency_keys WHERE status IN ('completed','failed') AND expiresAt<=?`, now,
+           FROM idempotency_keys WHERE status IN ('completed','failed','delivered','delivery_failed') AND expiresAt<=?`, now,
         ).toArray();
         for (const row of expiredTerminal) {
           const activeLease = this.ctx.storage.sql.exec(
@@ -1340,6 +1752,11 @@ export class ThreeDrotsCoordinator extends DurableObject {
               if (inserted.length !== 1) throw new Error("TERMINAL_TOMBSTONE_INSERT_INTEGRITY_FAILURE");
             }
           }
+          this.ctx.storage.sql.exec(
+            `DELETE FROM delivery_outbox WHERE scope=? AND operation=? AND key=? AND taskId=?
+               AND status IN ('delivered','delivery_failed')`,
+            row.scope, row.operation, row.key, row.taskId,
+          );
           const deleted = this.ctx.storage.sql.exec(
             `DELETE FROM idempotency_keys WHERE scope=? AND operation=? AND key=? AND taskId=? AND requestHash=? AND status=? AND expiresAt<=? RETURNING key`,
             row.scope, row.operation, row.key, row.taskId, row.requestHash, row.status, now,
@@ -1367,12 +1784,14 @@ export class ThreeDrotsCoordinator extends DurableObject {
           AND NOT EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=i.taskId AND l.leaseExpiresAt>${now})
           AND (i.claimExpiresAt IS NULL OR i.claimExpiresAt<=${now})`,
       `SELECT MIN(expiresAt) AS exp FROM idempotency_keys i
-        WHERE i.status IN ('completed','failed')
+        WHERE i.status IN ('completed','failed','delivered','delivery_failed')
           AND NOT EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=i.taskId AND l.leaseExpiresAt>${now})
           AND (i.claimExpiresAt IS NULL OR i.claimExpiresAt<=${now})`,
       `SELECT MIN(payloadExpiresAt) AS exp FROM task_payloads WHERE terminalAt IS NOT NULL`,
       `SELECT MIN(updatedAt + 86400000) AS exp FROM inbound_updates WHERE status IN ('completed','failed')`,
       `SELECT MIN(retiredAt + 2592000000) AS exp FROM inbound_updates WHERE status='retired' AND retiredAt IS NOT NULL`,
+      `SELECT MIN(nextAttemptAt) AS exp FROM delivery_outbox WHERE status IN ('pending','delivery_unknown')`,
+      `SELECT MIN(claimExpiresAt) AS exp FROM delivery_outbox WHERE status='sending'`,
     ];
     const candidates = queries
       .map((query) => this.ctx.storage.sql.exec(query).one().exp)
@@ -1400,7 +1819,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
   }
 
   safeLog(code, meta = {}) {
-    const ALLOWED_CODES = ["AUTH_FAILED", "UNHANDLED_ERROR", "INTERNAL_ERROR", "ALARM_TRANSACTION_FAILED", "TOMBSTONE_IDENTITY_CONFLICT", "RECONCILE_FAILED", "IDEMPOTENCY_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "TASK_MISMATCH", "LEASE_EXPIRED_REQUIRES_RECONCILE", "INVALID_STATE", "LEASE_NOT_FOUND", "LEASE_CONFLICT", "LEASE_EXPIRED", "KEY_NOT_FOUND", "HASH_MISMATCH", "INVALID_STATE_FOR_RECONCILE", "INVALID_OUTCOME", "UPDATE_DEDUP_NOT_FOUND_OR_ALREADY_DONE", "UPDATE_DEDUP_INVALID_STATE", "UPDATE_DEDUP_NOT_FOUND", "INVALID_STATE_COMPLETED", "INVALID_STATE_FAILED", "INVALID_STATE_UNKNOWN_REQUIRES_RECONCILE", "LEASE_OWNED_BY_ANOTHER_WORKER", "ORPHANED_LEASE_DETECTED", "TRANSACTION_ROLLBACK", "MUTATION_FAILED", "ROLLBACK_IDEMPOTENCY_UPDATE_FAILED", "ROLLBACK_HISTORY_INSERT_FAILED", "ROLLBACK_DEDUP_UPDATE_FAILED", "ROLLBACK_LEASE_DELETE_FAILED", "ROLLBACK_IDEM_ATTEMPT_UPDATE_FAILED", "ROLLBACK_LEASE_UPDATE_FAILED", "ROLLBACK_LEASE_INSERT_FAILED", "ROLLBACK_IDEM_INSERT_FAILED", "CONCURRENT_CLAIM", "ALREADY_CLAIMED", "REQUIRES_RECONCILE", "ALREADY_COMPLETED", "INVALID_CLAIM_TOKEN", "CLAIM_OWNED_BY_ANOTHER_WORKER", "CLAIM_EXPIRED", "INVALID_CLAIM_EPOCH", "CLAIM_EPOCH_CONFLICT", "EXECUTION_ALREADY_STARTED", "EXECUTION_NOT_STARTED", "EXECUTION_DEADLINE_EXCEEDED", "PAYLOAD_NOT_TERMINAL", "PAYLOAD_RETENTION_ACTIVE", "INVALID_CLAIM_REQUEST"];
+    const ALLOWED_CODES = ["AUTH_FAILED", "UNHANDLED_ERROR", "INTERNAL_ERROR", "ALARM_TRANSACTION_FAILED", "TOMBSTONE_IDENTITY_CONFLICT", "RECONCILE_FAILED", "IDEMPOTENCY_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "TASK_MISMATCH", "LEASE_EXPIRED_REQUIRES_RECONCILE", "INVALID_STATE", "LEASE_NOT_FOUND", "LEASE_CONFLICT", "LEASE_EXPIRED", "KEY_NOT_FOUND", "HASH_MISMATCH", "INVALID_STATE_FOR_RECONCILE", "INVALID_OUTCOME", "UPDATE_DEDUP_NOT_FOUND_OR_ALREADY_DONE", "UPDATE_DEDUP_INVALID_STATE", "UPDATE_DEDUP_NOT_FOUND", "INVALID_STATE_COMPLETED", "INVALID_STATE_FAILED", "INVALID_STATE_UNKNOWN_REQUIRES_RECONCILE", "LEASE_OWNED_BY_ANOTHER_WORKER", "ORPHANED_LEASE_DETECTED", "TRANSACTION_ROLLBACK", "MUTATION_FAILED", "ROLLBACK_IDEMPOTENCY_UPDATE_FAILED", "ROLLBACK_HISTORY_INSERT_FAILED", "ROLLBACK_DEDUP_UPDATE_FAILED", "ROLLBACK_LEASE_DELETE_FAILED", "ROLLBACK_IDEM_ATTEMPT_UPDATE_FAILED", "ROLLBACK_LEASE_UPDATE_FAILED", "ROLLBACK_LEASE_INSERT_FAILED", "ROLLBACK_IDEM_INSERT_FAILED", "CONCURRENT_CLAIM", "ALREADY_CLAIMED", "REQUIRES_RECONCILE", "ALREADY_COMPLETED", "INVALID_CLAIM_TOKEN", "CLAIM_OWNED_BY_ANOTHER_WORKER", "CLAIM_EXPIRED", "INVALID_CLAIM_EPOCH", "CLAIM_EPOCH_CONFLICT", "EXECUTION_ALREADY_STARTED", "EXECUTION_NOT_STARTED", "EXECUTION_DEADLINE_EXCEEDED", "PAYLOAD_NOT_TERMINAL", "PAYLOAD_RETENTION_ACTIVE", "INVALID_CLAIM_REQUEST", "DELIVERY_MARK_FENCED", "DELIVERY_NOT_FOUND", "DELIVERY_FENCING_CONFLICT", "INVALID_STATE_RESULT_READY", "INVALID_STATE_DELIVERED", "INVALID_STATE_DELIVERY_FAILED"];
     const safeCode = ALLOWED_CODES.includes(code) ? code : "UNKNOWN_ERROR";
     const logEntry = { level: "error", code: safeCode };
     if (meta.scope) logEntry.scope = String(meta.scope);

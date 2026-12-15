@@ -8,10 +8,13 @@ vi.mock("../coordinator/client.js", () => ({
   heartbeat: vi.fn(),
   startExecution: vi.fn(),
   commitResult: vi.fn(),
+  claimDelivery: vi.fn(),
+  markDelivered: vi.fn(),
+  markDeliveryFailed: vi.fn(),
   getStatus: vi.fn(),
 }));
 
-import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, getStatus } from "../coordinator/client.js";
+import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, claimDelivery, markDelivered, markDeliveryFailed, getStatus } from "../coordinator/client.js";
 
 describe("Telegram Worker V2 (with Coordinator)", () => {
   const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token", TELEGRAM_ALLOWED_USER_IDS: "123" };
@@ -19,7 +22,10 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) });
+    claimDelivery.mockResolvedValue({ status: "sending", claimed: true, deliveryId: "delivery_1", taskId: "t1", chatId: "123", text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы.", attemptCount: 1, deliveryEpoch: 1, claimToken: "dct", claimExpiresAt: Date.now() + 30000, previousOutcomeUnknown: false });
+    markDelivered.mockResolvedValue({ status: "delivered", deliveryId: "delivery_1", deliveryEpoch: 1, deliveredAt: Date.now() });
+    markDeliveryFailed.mockResolvedValue({ status: "delivery_unknown", deliveryId: "delivery_1", deliveryEpoch: 1, nextAttemptAt: Date.now() + 5000 });
     startExecution.mockResolvedValue({ status: "claimed", alreadyStarted: false, executionStartedAt: Date.now(), claimEpoch: 1, executionDeadline: Date.now() + 300000 });
     heartbeat.mockResolvedValue({ status: "claimed", leaseExpiresAt: Date.now() + 60000, claimExpiresAt: Date.now() + 60000, executionDeadline: Date.now() + 300000 });
     recoverClaim.mockResolvedValue({ status: "claimed", claimToken: "ct2", claimExpiresAt: Date.now() + 60000, claimRequestId: "r1", claimEpoch: 2, executionDeadline: Date.now() + 300000 });
@@ -49,7 +55,7 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     expect(global.fetch).toHaveBeenCalledWith("https://api.telegram.org/bottest_token/sendMessage", expect.objectContaining({ method: "POST" }));
   });
 
-  it("2a. Повторный /start восстанавливает сохранённое приветствие через дедупликацию", async () => {
+  it("2a. Повторный /start при legacy completed не пересылает приветствие вслепую", async () => {
     acceptTask.mockRejectedValue({ code: "INVALID_STATE_COMPLETED" });
     getStatus.mockResolvedValue({
       status: "completed",
@@ -59,13 +65,10 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { from: { id: 123 }, text: "/start", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
     expect(res.status).toBe(200);
-    expect(getStatus).toHaveBeenCalledWith(env, { scope: "telegram:123", operation: "telegram_start", key: "1" });
+    expect(getStatus).not.toHaveBeenCalled();
     expect(claimExecution).not.toHaveBeenCalled();
     expect(commitResult).not.toHaveBeenCalled();
-    expect(global.fetch).toHaveBeenCalledWith(
-      "https://api.telegram.org/bottest_token/sendMessage",
-      expect.objectContaining({ body: expect.stringContaining("Three Drots на связи") }),
-    );
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it("3. Обычный текст вызывает координатор и отправляет ответ", async () => {
@@ -83,7 +86,7 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     expect(global.fetch).toHaveBeenCalled();
   });
 
-  it("4. Восстановление ответа после INVALID_STATE_COMPLETED", async () => {
+  it("4. Legacy INVALID_STATE_COMPLETED не пересылает ответ вслепую", async () => {
     acceptTask.mockRejectedValue({ code: "INVALID_STATE_COMPLETED" });
     getStatus.mockResolvedValue({ status: "completed", responseData: { text: "Сохраненный ответ" } });
 
@@ -91,24 +94,22 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     const res = await worker.fetch(req, env);
     expect(res.status).toBe(200);
 
-    expect(getStatus).toHaveBeenCalled();
+    expect(getStatus).not.toHaveBeenCalled();
     expect(claimExecution).not.toHaveBeenCalled();
     expect(commitResult).not.toHaveBeenCalled();
-    expect(global.fetch).toHaveBeenCalledWith(
-      "https://api.telegram.org/bottest_token/sendMessage",
-      expect.objectContaining({ body: expect.stringContaining("Сохраненный ответ") })
-    );
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it("5. Ошибка отправки Telegram возвращает 500 (чтобы Телеграм повторил)", async () => {
+  it("5. Ошибка отправки Telegram уходит в outbox retry, webhook 200", async () => {
     acceptTask.mockResolvedValue({ status: "accepted", taskId: "t1", leaseToken: "lt", attempt: 1, leaseExpiresAt: Date.now() + 60000, executionDeadline: Date.now() + 300000, claimEpoch: 0, executionStartedAt: null });
     claimExecution.mockResolvedValue({ status: "claimed", claimToken: "ct", claimExpiresAt: Date.now() + 60000, claimRequestId: "r1", claimEpoch: 1, executionDeadline: Date.now() + 300000 });
     commitResult.mockResolvedValue({ ok: true });
-    global.fetch = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ ok: false }) });
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => ({ ok: false, error_code: 500 }) });
 
     const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 4, message: { from: { id: 123 }, text: "Упади", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(200);
+    expect(markDeliveryFailed).toHaveBeenCalledWith(env, expect.objectContaining({ outcome: "unknown" }));
   });
 
   it("6. ALREADY_CLAIMED восстанавливает потерянный Claim и завершает задачу", async () => {

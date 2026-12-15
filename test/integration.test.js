@@ -96,16 +96,12 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
       operation: "telegram_message",
       key: String(updateId),
     });
-    expect(statusAfterFirst?.status).toBe("completed");
+    expect(statusAfterFirst?.status).toBe("delivered");
     expect(statusAfterFirst?.responseData?.text).toBe(expectedReply);
 
-    // 4. Повторная доставка того же update_id: восстановление без повторного выполнения
+    // 4. Повторная доставка того же update_id: delivered не пересылается
     const secondRes = await worker.fetch(makeWebhookRequest(), testEnv);
     expect(secondRes.status).toBe(200);
-    expect(telegramCalls).toHaveLength(2);
-
-    const secondBody = JSON.parse(telegramCalls[1].init.body);
-    expect(String(secondBody.chat_id)).toBe(String(chatId));
-    expect(secondBody.text).toBe(expectedReply);
+    expect(telegramCalls).toHaveLength(1);
   });
 });

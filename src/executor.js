@@ -5,6 +5,15 @@
 export const START_MESSAGE = "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы.";
 export const EMPTY_GPT_MESSAGE = "Напиши сообщение после команды /gpt или просто отправь текст.";
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20000;
+// Lease/claim TTL is 60s. Cap heartbeat at half the TTL so a bad env value
+// (for example 120000) cannot silently let the lease die between beats.
+export const MAX_HEARTBEAT_INTERVAL_MS = 30000;
+
+export function resolveHeartbeatIntervalMs(value) {
+  const interval = Number(value);
+  if (!Number.isFinite(interval) || interval <= 0) return DEFAULT_HEARTBEAT_INTERVAL_MS;
+  return Math.min(interval, MAX_HEARTBEAT_INTERVAL_MS);
+}
 
 export function placeholderReply(payload) {
   if (payload.operation === "telegram_start" || payload.modelRoute === "system") {
@@ -43,9 +52,7 @@ export async function runPreparedExecution({
   let timer = null;
 
   if (heartbeat) {
-    const interval = Number.isFinite(heartbeatIntervalMs) && heartbeatIntervalMs > 0
-      ? heartbeatIntervalMs
-      : DEFAULT_HEARTBEAT_INTERVAL_MS;
+    const interval = resolveHeartbeatIntervalMs(heartbeatIntervalMs);
     timer = setInterval(() => {
       if (heartbeatInFlight || heartbeatError) return;
       heartbeatInFlight = Promise.resolve()

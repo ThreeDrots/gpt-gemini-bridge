@@ -72,15 +72,15 @@ export const MIGRATIONS = [
         terminalContext TEXT, createdAt INTEGER NOT NULL, retentionExpiresAt INTEGER,
         PRIMARY KEY(scope, operation, key)
       );`);
-      sql.exec(`CREATE INDEX idx_idem_status_expiry ON idempotency_keys(status, expiresAt);`);
-      sql.exec(`CREATE INDEX idx_idem_expiry ON idempotency_keys(expiresAt);`);
-      sql.exec(`CREATE INDEX idx_idem_task ON idempotency_keys(taskId);`);
-      sql.exec(`CREATE INDEX idx_idem_unknown_expiry ON idempotency_keys(status, unknownExpiresAt);`);
-      sql.exec(`CREATE INDEX idx_idem_claim_expiry ON idempotency_keys(claimExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_status_expiry ON idempotency_keys(status, expiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_expiry ON idempotency_keys(expiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_task ON idempotency_keys(taskId);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_unknown_expiry ON idempotency_keys(status, unknownExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_claim_expiry ON idempotency_keys(claimExpiresAt);`);
       sql.exec(`CREATE INDEX idx_lease_expiry ON coordinator_leases(leaseExpiresAt);`);
       sql.exec(`CREATE INDEX idx_dedup_updated ON update_dedup(updatedAt);`);
-      sql.exec(`CREATE INDEX idx_tombstone_task ON idempotency_tombstones(taskId);`);
-      sql.exec(`CREATE INDEX idx_tombstone_expiry ON idempotency_tombstones(retentionExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_tombstone_task ON idempotency_tombstones(taskId);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_tombstone_expiry ON idempotency_tombstones(retentionExpiresAt);`);
     }
   },
   {
@@ -191,6 +191,86 @@ export const MIGRATIONS = [
         VALUES (8, 'v8_accepted_payload_claim_fencing', ?, ?)
         ON CONFLICT(migrationVersion, event) DO NOTHING`,
         JSON.stringify({ inboundUpdates: true, taskPayloads: true, claimEpoch: true, executionStartedAt: true, executionDeadline: true }),
+        migrationNow);
+    }
+  },
+  {
+    version: 9,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS migration_audit (migrationVersion INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (migrationVersion, event));`);
+
+      // V9 delivery lifecycle. Rebuild tables whose CHECK constraints gain
+      // result_ready / delivery_unknown / delivered / delivery_failed.
+      sql.exec(`CREATE TABLE idempotency_keys_v9 (
+        scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL,
+        taskId TEXT NOT NULL, requestHash TEXT NOT NULL, responseData TEXT,
+        status TEXT NOT NULL CHECK(status IN ('processing','claimed','result_ready','delivery_unknown','delivered','delivery_failed','completed','failed','unknown')),
+        expiresAt INTEGER NOT NULL, createdAt INTEGER NOT NULL, attempt INTEGER NOT NULL DEFAULT 1,
+        claimToken TEXT, claimedBy TEXT, claimExpiresAt INTEGER,
+        unknownSince INTEGER, unknownExpiresAt INTEGER, terminalContext TEXT,
+        claimRequestId TEXT, claimEpoch INTEGER NOT NULL DEFAULT 0,
+        executionStartedAt INTEGER, executionDeadline INTEGER,
+        PRIMARY KEY (scope, operation, key)
+      );`);
+      sql.exec(`INSERT INTO idempotency_keys_v9
+        (scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt,
+         attempt, claimToken, claimedBy, claimExpiresAt, unknownSince, unknownExpiresAt, terminalContext,
+         claimRequestId, claimEpoch, executionStartedAt, executionDeadline)
+        SELECT scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt,
+               attempt, claimToken, claimedBy, claimExpiresAt, unknownSince, unknownExpiresAt, terminalContext,
+               claimRequestId, COALESCE(claimEpoch, 0), executionStartedAt, executionDeadline
+        FROM idempotency_keys;`);
+      sql.exec(`DROP TABLE idempotency_keys;`);
+      sql.exec(`ALTER TABLE idempotency_keys_v9 RENAME TO idempotency_keys;`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_status_expiry ON idempotency_keys(status, expiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_expiry ON idempotency_keys(expiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_task ON idempotency_keys(taskId);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_unknown_expiry ON idempotency_keys(status, unknownExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_claim_expiry ON idempotency_keys(claimExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_deadline ON idempotency_keys(status, executionDeadline);`);
+
+      sql.exec(`CREATE TABLE idempotency_tombstones_v9 (
+        scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL,
+        taskId TEXT NOT NULL, requestHash TEXT NOT NULL, reason TEXT NOT NULL,
+        sourceStatus TEXT NOT NULL CHECK(sourceStatus IN ('unknown','completed','failed','delivered','delivery_failed')),
+        terminalContext TEXT, createdAt INTEGER NOT NULL, retentionExpiresAt INTEGER,
+        PRIMARY KEY(scope, operation, key)
+      );`);
+      sql.exec(`INSERT INTO idempotency_tombstones_v9 SELECT * FROM idempotency_tombstones;`);
+      sql.exec(`DROP TABLE idempotency_tombstones;`);
+      sql.exec(`ALTER TABLE idempotency_tombstones_v9 RENAME TO idempotency_tombstones;`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_tombstone_task ON idempotency_tombstones(taskId);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_tombstone_expiry ON idempotency_tombstones(retentionExpiresAt);`);
+
+      // One outbox row per task. The row is inserted in the same transaction
+      // that moves the task to result_ready, before any Telegram send.
+      // Legacy V8 'completed' rows are not backfilled: slice 1 recorded no
+      // delivery marker, so inventing pending deliveries could duplicate
+      // messages that were already sent.
+      sql.exec(`CREATE TABLE IF NOT EXISTS delivery_outbox (
+        deliveryId TEXT NOT NULL PRIMARY KEY,
+        scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL,
+        taskId TEXT NOT NULL UNIQUE,
+        botScope TEXT NOT NULL, updateId INTEGER NOT NULL,
+        chatId TEXT NOT NULL, text TEXT NOT NULL CHECK(length(text) <= 4096),
+        status TEXT NOT NULL CHECK(status IN ('pending','sending','delivery_unknown','delivered','delivery_failed')),
+        attemptCount INTEGER NOT NULL DEFAULT 0,
+        deliveryEpoch INTEGER NOT NULL DEFAULT 0,
+        claimToken TEXT, claimedBy TEXT, claimExpiresAt INTEGER,
+        nextAttemptAt INTEGER NOT NULL,
+        lastAttemptStartedAt INTEGER, lastErrorCode TEXT,
+        telegramMessageId INTEGER,
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, deliveredAt INTEGER,
+        UNIQUE(scope, operation, key)
+      );`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_due ON delivery_outbox(status, nextAttemptAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_claim_expiry ON delivery_outbox(status, claimExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_task ON delivery_outbox(taskId);`);
+
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt)
+        VALUES (9, 'v9_result_ready_outbox_delivery', ?, ?)
+        ON CONFLICT(migrationVersion, event) DO NOTHING`,
+        JSON.stringify({ deliveryOutbox: true, legacyCompletedBackfilled: false }),
         migrationNow);
     }
   }

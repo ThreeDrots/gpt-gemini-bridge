@@ -5,10 +5,13 @@ import {
   heartbeat,
   startExecution,
   commitResult,
-  getStatus,
+  claimDelivery,
+  markDelivered,
+  markDeliveryFailed,
 } from "../coordinator/client.js";
 import { ThreeDrotsCoordinator } from "./ThreeDrotsCoordinator.js";
 import { runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from "./executor.js";
+import { sendTelegramMessage } from "./telegram.js";
 
 export { ThreeDrotsCoordinator };
 
@@ -44,20 +47,45 @@ function canonicalJson(value) {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
 }
 
-async function sendTelegram(env, chatId, messageText) {
-  if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is missing");
-  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: messageText, disable_web_page_preview: true }),
-  });
-  let result;
+// One outbox delivery attempt. Once result_ready is committed, delivery
+// failures do not fail the webhook: the outbox/alarm owns retry with
+// backoff, and Telegram webhook retries would only add duplicate pressure.
+// A lost claim/mark response leaves a 'sending' lease; expiry retries and
+// may duplicate (at-least-once), never loses the stored result.
+async function deliverOnce(env, { scope, operation, key }) {
+  let claim;
   try {
-    result = await response.json();
-  } catch {
-    throw new Error("Telegram returned invalid JSON");
+    claim = await claimDelivery(env, { scope, operation, key, workerId: WORKER_ID });
+  } catch (error) {
+    console.error("DELIVERY_CLAIM_FAILED", { code: error?.code || "UNKNOWN" });
+    return { status: "pending", claimed: false };
   }
-  if (!response.ok || result?.ok !== true) throw new Error("Telegram sendMessage failed");
+  if (!claim.claimed) return claim;
+  const identity = {
+    scope, operation, key, deliveryId: claim.deliveryId, workerId: WORKER_ID,
+    claimToken: claim.claimToken, deliveryEpoch: claim.deliveryEpoch,
+  };
+  try {
+    const sent = await sendTelegramMessage(env, claim.chatId, claim.text);
+    try {
+      return await markDelivered(env, { ...identity, telegramMessageId: sent.messageId });
+    } catch (error) {
+      console.error("DELIVERY_MARK_DELIVERED_FAILED", { code: error?.code || "UNKNOWN" });
+      return { status: "delivery_unknown", claimed: true };
+    }
+  } catch (error) {
+    try {
+      return await markDeliveryFailed(env, {
+        ...identity,
+        outcome: error?.outcome || "unknown",
+        errorCode: /^[A-Z0-9_]{1,80}$/.test(error?.errorCode || "") ? error.errorCode : "TELEGRAM_SEND_UNKNOWN",
+        retryAfterMs: error?.retryAfterMs ?? null,
+      });
+    } catch (markError) {
+      console.error("DELIVERY_MARK_FAILED_FAILED", { code: markError?.code || "UNKNOWN" });
+      return { status: "delivery_unknown", claimed: true };
+    }
+  }
 }
 
 function parseAllowlist(env) {
@@ -109,6 +137,10 @@ async function processMessage(message, updateId, env) {
       requestHash,
       ...payload,
     });
+    if (["result_ready", "delivery_unknown", "delivered", "delivery_failed"].includes(task.status)) {
+      await deliverOnce(env, { scope, operation, key });
+      return;
+    }
     const claimRequestId = await sha256(`${task.taskId}:${task.attempt}:claim-v1`);
 
     const { reply } = await runPreparedExecution({
@@ -205,19 +237,13 @@ async function processMessage(message, updateId, env) {
       }),
     });
 
-    await sendTelegram(env, chatId, reply);
+    await deliverOnce(env, { scope, operation, key });
   } catch (error) {
-    if (error?.code === "INVALID_STATE_COMPLETED" || error?.code === "ALREADY_CLAIMED") {
-      try {
-        const status = await getStatus(env, { scope, operation, key });
-        if (status?.status === "completed" && status?.responseData?.text) {
-          await sendTelegram(env, chatId, status.responseData.text);
-          return;
-        }
-      } catch (statusErr) {
-        console.error("STATUS_RECOVERY_FAILED", { updateId, code: statusErr?.code });
-        throw statusErr;
-      }
+    if (error?.code === "INVALID_STATE_COMPLETED") {
+      // Legacy slice-1 completed rows have no outbox/delivery marker.
+      // Blindly re-sending could duplicate a delivered reply, so a repeat
+      // webhook is acknowledged without another Telegram send.
+      return;
     }
     console.error("MESSAGE_PROCESSING_FAILED", { updateId, code: error?.code || "UNKNOWN_ERROR" });
     throw error;

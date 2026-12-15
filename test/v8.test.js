@@ -207,10 +207,16 @@ describe("Three Drots V8 slice 1", () => {
       state.storage.sql.exec(`UPDATE coordinator_leases SET leaseExpiresAt=? WHERE taskId=?`, Date.now() - 1, payload.taskId);
       state.storage.sql.exec(`UPDATE idempotency_keys SET claimExpiresAt=? WHERE key=?`, Date.now() - 1, payload.key);
     });
-    await runInDurableObject(stub, async (instance) => instance.alarm());
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    try {
+      await runInDurableObject(stub, async (instance) => instance.alarm());
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
     await runInDurableObject(stub, (_instance, state) => {
       const idem = state.storage.sql.exec(`SELECT status, responseData FROM idempotency_keys WHERE key=?`, payload.key).one();
-      expect(idem.status).toBe("completed");
+      expect(idem.status).toBe("delivered");
       expect(JSON.parse(idem.responseData).text).toBe("[AI Router] Ответ на: hello");
       expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM inbound_updates WHERE updateId=8004`).one().n).toBe(1);
       expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM task_payloads WHERE taskId=?`, payload.taskId).one().n).toBe(1);
@@ -288,7 +294,7 @@ describe("Three Drots V8 slice 1", () => {
       expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM task_payloads WHERE taskId=?`, payload.taskId).one().n).toBe(0);
       const inbound = state.storage.sql.exec(`SELECT requestHash, status FROM inbound_updates WHERE updateId=8007`).one();
       expect(inbound.requestHash).toBe(payload.requestHash);
-      expect(inbound.status).toBe("completed");
+      expect(inbound.status).toBe("processing");
     });
   });
 
@@ -388,7 +394,7 @@ describe("Three Drots V8 slice 1", () => {
     expect(finalized).toBe(false);
   });
 
-  it("migrates a populated V7 database to V8 and restart is idempotent", async () => {
+  it("migrates a populated V7 database to V9 and restart is idempotent", async () => {
     const stub = stubFor("migration-v7-v8");
     await runInDurableObject(stub, (_instance, state) => {
       const sql = state.storage.sql;
@@ -433,8 +439,8 @@ describe("Three Drots V8 slice 1", () => {
       runMigrations(sql, MIGRATIONS, now + 1000);
       runMigrations(sql, MIGRATIONS, now + 2000);
 
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(8);
-      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(8);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(9);
       expect(sql.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='update_dedup'`).toArray()).toHaveLength(0);
       const inbound = sql.exec(
         `SELECT updateId, taskId, requestHash, status FROM inbound_updates ORDER BY updateId`,
@@ -523,7 +529,7 @@ describe("Three Drots V8 webhook integration", () => {
     const recovery = await getRecoveryState(testEnv, {
       scope: payload.scope, operation: payload.operation, key: payload.key,
     });
-    expect(recovery.status).toBe("completed");
+    expect(recovery.status).toBe("delivered");
     expect(recovery.claimEpoch).toBe(2);
   });
 
@@ -564,9 +570,8 @@ describe("Three Drots V8 webhook integration", () => {
 
     const second = await webhook(update);
     expect(second.status).toBe(200);
-    // Delivery is slice 2: repeat webhook re-sends stored reply, but does not
-    // create a second task or execution.
-    expect(telegramCalls).toHaveLength(2);
+    // Delivered outbox rows are not re-sent on a repeat webhook.
+    expect(telegramCalls).toHaveLength(1);
     const id = testEnv.THREE_DROTS_COORDINATOR.idFromName("main");
     const stub = testEnv.THREE_DROTS_COORDINATOR.get(id);
     await runInDurableObject(stub, (_instance, state) => {
