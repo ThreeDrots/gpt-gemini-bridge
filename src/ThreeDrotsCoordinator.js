@@ -1,7 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIGRATIONS, UNKNOWN_RETENTION_MS } from "./migrations.js";
-import { runPreparedExecution } from "./executor.js";
+import { placeholderReply, runPreparedExecution } from "./executor.js";
 import { sendTelegramMessage } from "./telegram.js";
+import { boundJournalContext, boundText, resolveJournalContextLimits, summarizeJournalEntry } from "./journal.js";
+import { runWorkers } from "./model-adapter.js";
+import { PARTICIPANT_IDS } from "./workers.js";
 
 const LEASE_MS = 60000;
 const CLAIM_MS = 60000;
@@ -29,7 +32,7 @@ function isDeliverableResult(payload, responseData) {
     Number.isInteger(payload?.updateId) && payload.updateId > 0 &&
     typeof responseData?.chatId === "string" && responseData.chatId.trim() !== "" &&
     typeof responseData?.text === "string" && responseData.text.length > 0 &&
-    responseData.text.length <= 4096;
+    responseData.text.length <= 32768;
 }
 
 function deliveryIdFor(taskId) {
@@ -134,6 +137,16 @@ function validateHistoryRecord(rec) {
   return null;
 }
 
+function validateJournalRecord(rec) {
+  if (!rec) return null;
+  if (typeof rec !== "object" || Array.isArray(rec)) return "journalRecord must be a plain object";
+  if (typeof rec.chatId !== "string" || rec.chatId.trim() === "") return "journalRecord.chatId is required";
+  if (!Array.isArray(rec.participants) || rec.participants.some((id) => !PARTICIPANT_IDS.includes(id))) return "journalRecord.participants invalid";
+  if (typeof rec.summary !== "string" || rec.summary.trim() === "" || rec.summary.length > 1000) return "journalRecord.summary invalid";
+  if (rec.visibility !== undefined && rec.visibility !== "open") return "journalRecord.visibility invalid";
+  return null;
+}
+
 function canonicalJson(value) {
   if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number") {
@@ -160,6 +173,7 @@ function makeTerminalContext(kind, status, payload) {
     historyRecord: { present: Object.prototype.hasOwnProperty.call(payload, "historyRecord"), value: payload.historyRecord ?? null },
     botScope: { present: Object.prototype.hasOwnProperty.call(payload, "botScope"), value: payload.botScope ?? null },
     updateId: { present: Object.prototype.hasOwnProperty.call(payload, "updateId"), value: payload.updateId ?? null },
+    journalRecord: { present: Object.prototype.hasOwnProperty.call(payload, "journalRecord"), value: payload.journalRecord ?? null },
   };
 }
 
@@ -172,7 +186,12 @@ function validateAcceptPayload(payload) {
   if (typeof payload.chatId !== "string" || payload.chatId.trim() === "" || payload.chatId.length > 64) return "Invalid chatId";
   if (!Number.isInteger(payload.updateId) || payload.updateId <= 0) return "Invalid updateId";
   if (typeof payload.normalizedText !== "string" || payload.normalizedText.length > 3800) return "Invalid normalizedText";
-  if (!["system", "placeholder", "gpt", "gemini", "deepseek", "anya", "all"].includes(payload.modelRoute)) return "Invalid modelRoute";
+  if (typeof payload.modelRoute !== "string" || !/^(system|placeholder|all|none|[a-z]+(,[a-z]+)*)$/.test(payload.modelRoute)) return "Invalid modelRoute";
+  if (payload.participants !== undefined && payload.participants !== null &&
+      (!Array.isArray(payload.participants) || payload.participants.length > 8 ||
+       payload.participants.some((id) => !PARTICIPANT_IDS.includes(id)) ||
+       new Set(payload.participants).size !== payload.participants.length)) return "Invalid participants";
+  if (payload.visibility !== undefined && !["open", "closed"].includes(payload.visibility)) return "Invalid visibility";
   if (!Number.isInteger(payload.payloadVersion) || payload.payloadVersion <= 0) return "Invalid payloadVersion";
   if (!Number.isInteger(payload.contractVersion) || payload.contractVersion <= 0) return "Invalid contractVersion";
   return null;
@@ -248,6 +267,10 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (url.pathname === "/retirePayload" && request.method === "POST") return await this.handleRetirePayload(payload);
       if ((url.pathname === "/reconcile" || url.pathname === "/reconcileTask") && request.method === "POST") return await this.handleReconcile(payload);
 
+      if (url.pathname === "/reserveModelQuota" && request.method === "POST") return await this.handleReserveModelQuota(payload);
+      if (url.pathname === "/getJournalContext" && request.method === "GET") {
+        return this.handleGetJournalContext(url.searchParams);
+      }
       if (url.pathname === "/getDeliveryState" && request.method === "GET") {
         return this.handleGetDeliveryState(url.searchParams);
       }
@@ -539,6 +562,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
     const {
       botScope = "telegram", taskId, workerId, scope, operation, key, requestHash,
       chatId, updateId, normalizedText, modelRoute, payloadVersion, contractVersion,
+      participants = null, visibility = "open",
     } = payload;
     const v = validateField(botScope, "botScope") || validateField(taskId, "taskId") ||
       validateField(workerId, "workerId") || validateField(scope, "scope") ||
@@ -647,10 +671,11 @@ export class ThreeDrotsCoordinator extends DurableObject {
         const payloadInsert = this.ctx.storage.sql.exec(
           `INSERT INTO task_payloads
              (taskId, scope, operation, key, chatId, updateId, normalizedText, modelRoute, requestHash,
-              payloadVersion, contractVersion, createdAt, payloadExpiresAt, terminalAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) RETURNING taskId`,
+              payloadVersion, contractVersion, createdAt, payloadExpiresAt, terminalAt, participants, visibility)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) RETURNING taskId`,
           taskId, scope, operation, key, chatId, updateId, normalizedText, modelRoute, requestHash,
           payloadVersion, contractVersion, now, payloadExpiresAt,
+          participants === null ? null : JSON.stringify(participants), visibility,
         ).toArray();
         if (payloadInsert.length !== 1) throw new Error("PAYLOAD_INSERT_INTEGRITY_FAILURE");
 
@@ -949,14 +974,14 @@ export class ThreeDrotsCoordinator extends DurableObject {
   async handleCommitResult(payload) {
     const vp = validatePayload(payload);
     if (vp) return apiError("INVALID_PAYLOAD", 400);
-    const { scope, operation, key, requestHash, responseData, taskId, leaseToken, attempt, claimToken, claimEpoch, workerId, historyRecord, botScope, updateId } = payload;
+    const { scope, operation, key, requestHash, responseData, taskId, leaseToken, attempt, claimToken, claimEpoch, workerId, historyRecord, journalRecord, botScope, updateId } = payload;
     const v = validateField(scope, "scope") || validateField(operation, "operation") || validateField(key, "key") ||
       validateField(requestHash, "requestHash") || validateField(taskId, "taskId") || validateField(leaseToken, "leaseToken") ||
       validateField(attempt, "attempt", "integer") || validateField(claimToken, "claimToken") || validateField(workerId, "workerId") ||
       (claimEpoch === undefined ? null : validateField(claimEpoch, "claimEpoch", "integer")) ||
-      validatePair(botScope, updateId) || validateResponseData(responseData) || validateHistoryRecord(historyRecord);
+      validatePair(botScope, updateId) || validateResponseData(responseData) || validateHistoryRecord(historyRecord) || validateJournalRecord(journalRecord);
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
-    if (typeof responseData.text === "string" && responseData.text.length > 4096) {
+    if (typeof responseData.text === "string" && responseData.text.length > 32768) {
       return apiError("RESPONSE_TEXT_TOO_LONG", 400);
     }
 
@@ -1034,6 +1059,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
           ).toArray();
           if (inserted.length !== 1) throw new Error("HISTORY_INSERT_INTEGRITY_FAILURE");
         }
+        this.insertJournalRecord(journalRecord, taskId, now);
         if (deliverable) {
           // Outbox row and result_ready commit atomically, before any send.
           const outboxInsert = this.ctx.storage.sql.exec(
@@ -1086,6 +1112,78 @@ export class ThreeDrotsCoordinator extends DurableObject {
     return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
   }
 
+
+  reserveModelQuotaTransition({ provider, limit, now = Date.now() }) {
+    // Gemini free-tier daily quota resets at midnight Pacific time.
+    const quotaDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date(now));
+    return this.ctx.storage.transactionSync(() => {
+      if (limit === 0) {
+        const row = this.ctx.storage.sql.exec(
+          `SELECT usedCount FROM model_quota_usage WHERE provider=? AND quotaDate=?`, provider, quotaDate,
+        ).toArray()[0];
+        return { allowed: false, provider, quotaDate, used: row?.usedCount || 0, limit, remaining: 0 };
+      }
+      const reserved = this.ctx.storage.sql.exec(
+        `INSERT INTO model_quota_usage (provider, quotaDate, usedCount, updatedAt)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(provider, quotaDate) DO UPDATE
+           SET usedCount = usedCount + 1, updatedAt = excluded.updatedAt
+           WHERE usedCount < ?
+         RETURNING usedCount`,
+        provider, quotaDate, now, limit,
+      ).toArray()[0];
+      if (reserved) {
+        return { allowed: true, provider, quotaDate, used: reserved.usedCount, limit, remaining: Math.max(0, limit - reserved.usedCount) };
+      }
+      const row = this.ctx.storage.sql.exec(
+        `SELECT usedCount FROM model_quota_usage WHERE provider=? AND quotaDate=?`, provider, quotaDate,
+      ).toArray()[0];
+      return { allowed: false, provider, quotaDate, used: row?.usedCount || 0, limit, remaining: 0 };
+    });
+  }
+
+  async handleReserveModelQuota(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { provider, limit } = payload;
+    if (!PARTICIPANT_IDS.includes(provider) || !Number.isInteger(limit) || limit < 0 || limit > 100000) {
+      return apiError("VALIDATION_FAILED", 400);
+    }
+    const data = this.reserveModelQuotaTransition({ provider, limit });
+    return new Response(JSON.stringify({ ok: true, data }), { headers: { "Content-Type": "application/json" } });
+  }
+
+  insertJournalRecord(journalRecord, taskId, now) {
+    if (journalRecord === undefined || journalRecord === null) return;
+    const inserted = this.ctx.storage.sql.exec(
+      `INSERT INTO gang_journal (id, chatId, taskId, participants, summary, visibility, createdAt)
+       VALUES (?, ?, ?, ?, ?, 'open', ?) RETURNING id`,
+      crypto.randomUUID(), journalRecord.chatId, taskId,
+      JSON.stringify(journalRecord.participants), journalRecord.summary, now,
+    ).toArray();
+    if (inserted.length !== 1) throw new Error("JOURNAL_INSERT_INTEGRITY_FAILURE");
+  }
+
+  journalContext(chatId) {
+    const limits = resolveJournalContextLimits(this.env);
+    const rows = this.ctx.storage.sql.exec(
+      `SELECT summary, participants, createdAt FROM gang_journal
+       WHERE chatId=? AND visibility='open' ORDER BY createdAt DESC LIMIT 50`, chatId,
+    ).toArray().reverse();
+    const bounded = boundJournalContext(rows, limits);
+    return { chatId, entries: bounded.entries, contextText: bounded.contextText, truncated: bounded.truncated };
+  }
+
+  handleGetJournalContext(searchParams) {
+    const chatId = searchParams.get("chatId");
+    const v = validateField(chatId, "chatId", "string", 64);
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    return new Response(JSON.stringify({ ok: true, data: this.journalContext(chatId) }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
 
   deliveryStateRow(scope, operation, key) {
     const row = this.ctx.storage.sql.exec(
@@ -1340,16 +1438,16 @@ export class ThreeDrotsCoordinator extends DurableObject {
   async handleReconcile(payload) {
     const vp = validatePayload(payload);
     if (vp) return apiError("INVALID_PAYLOAD", 400);
-    const { scope, operation, key, requestHash, actualOutcome, resolvedData, failureData, taskId, historyRecord, botScope, updateId } = payload;
+    const { scope, operation, key, requestHash, actualOutcome, resolvedData, failureData, taskId, historyRecord, journalRecord, botScope, updateId } = payload;
     const normalizedFailure = actualOutcome === "failed" ? normalizeFailureData(failureData) : null;
     const v = validateField(scope, "scope") || validateField(operation, "operation") || validateField(key, "key") ||
       validateField(requestHash, "requestHash") || validateField(taskId, "taskId") || validatePair(botScope, updateId) ||
       (actualOutcome === "applied" ? validateResponseData(resolvedData) : null) ||
       (actualOutcome === "failed" && !normalizedFailure ? "failureData must contain code, category and only approved optional fields" : null) ||
-      validateHistoryRecord(historyRecord);
+      validateHistoryRecord(historyRecord) || validateJournalRecord(journalRecord);
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
     if (actualOutcome !== "applied" && actualOutcome !== "failed") return apiError("INVALID_OUTCOME", 400);
-    if (actualOutcome === "applied" && typeof resolvedData?.text === "string" && resolvedData.text.length > 4096) {
+    if (actualOutcome === "applied" && typeof resolvedData?.text === "string" && resolvedData.text.length > 32768) {
       return apiError("RESPONSE_TEXT_TOO_LONG", 400);
     }
 
@@ -1422,6 +1520,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
           ).toArray();
           if (inserted.length !== 1) throw new Error("HISTORY_INSERT_INTEGRITY_FAILURE");
         }
+        if (actualOutcome === "applied") this.insertJournalRecord(journalRecord, taskId, now);
         if (deliverable) {
           const outboxInsert = this.ctx.storage.sql.exec(
             `INSERT INTO delivery_outbox
@@ -1478,7 +1577,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
     const rows = this.ctx.storage.sql.exec(
       `SELECT i.scope, i.operation, i.key, i.taskId, i.requestHash, i.status, i.attempt,
               i.claimEpoch, i.claimRequestId, i.executionDeadline,
-              p.chatId, p.updateId, p.normalizedText, p.modelRoute
+              p.chatId, p.updateId, p.normalizedText, p.modelRoute, p.participants, p.visibility
        FROM idempotency_keys i
        JOIN task_payloads p ON p.taskId=i.taskId
        LEFT JOIN coordinator_leases l ON l.taskId=i.taskId
@@ -1499,6 +1598,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
         operation: row.operation,
         normalizedText: row.normalizedText,
         modelRoute: row.modelRoute,
+        participants: row.participants ? JSON.parse(row.participants) : null,
+        visibility: row.visibility || "open",
       };
       try {
         const claimRequestId = await claimRequestIdFor(row.taskId, row.attempt);
@@ -1536,6 +1637,18 @@ export class ThreeDrotsCoordinator extends DurableObject {
             }
             return prepared;
           },
+          execute: async (taskPayload) => {
+            if (taskPayload.operation === "telegram_start" || taskPayload.modelRoute === "system" ||
+                taskPayload.modelRoute === "placeholder" || !taskPayload.normalizedText) {
+              return placeholderReply(taskPayload);
+            }
+            const journal = this.journalContext(taskPayload.chatId);
+            const result = await runWorkers({
+              env: this.env, payload: taskPayload, journalContextText: journal.contextText,
+              reserveQuota: async ({ provider, limit }) => this.reserveModelQuotaTransition({ provider, limit }),
+            });
+            return result.reply;
+          },
           heartbeat: async (prepared) => {
             const beat = await this.handleHeartbeat({
               scope: row.scope, operation: row.operation, key: row.key, taskId: row.taskId,
@@ -1556,7 +1669,15 @@ export class ThreeDrotsCoordinator extends DurableObject {
               responseData: { chatId: row.chatId, updateId: row.updateId, text: reply },
               taskId: row.taskId, leaseToken: prepared.leaseToken, attempt: prepared.attempt,
               claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, workerId: ALARM_EXECUTOR_ID,
-              historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: reply },
+              historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: boundText(reply, 4000) },
+              journalRecord: row.visibility === "closed" || row.operation === "telegram_start" || !row.normalizedText ? null : {
+                chatId: row.chatId,
+                participants: payload.participants || [],
+                summary: summarizeJournalEntry({
+                  taskText: row.normalizedText, reply, participants: payload.participants || [],
+                }),
+                visibility: "open",
+              },
               botScope: "telegram", updateId: row.updateId,
             });
             if (!committed.ok) {

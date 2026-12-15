@@ -177,3 +177,41 @@ again.
 The Telegram Worker fail-closes unless `TELEGRAM_ALLOWED_USER_IDS` contains a
 comma-separated allowlist. `message.from.id` is checked after the webhook
 secret and structure checks, before any Coordinator call.
+
+## Slice 3: cheap workers, journal, quota
+
+`acceptTask` payload v2 adds `participants` (array of participant ids:
+`qwen`, `deepseek`, `mistral`, `gemini`, `luna`, `spark`, `anya`) and
+`visibility` (`open` | `closed`). Default selection is resolved by the
+Worker at accept time to all configured workers in priority order
+(Gemini first while its daily limit remains, then Qwen, DeepSeek, Mistral,
+Luna; Spark only when `META_MODEL_ENABLED=true`) and stored in
+`task_payloads`, so alarm recovery runs the same participants. Explicit
+user selection overrides priority and keeps user order. `anya` is a
+recognised but unavailable participant: the real Аня has no API into the
+bot and is never substituted by another model.
+
+`commitResult`/`reconcile` accept an optional `journalRecord`
+(`chatId`, `participants`, `summary` ≤1000 chars, `visibility: "open"`),
+inserted into `gang_journal` in the same transaction as `result_ready`.
+Closed tasks pass `journalRecord: null` and never enter the journal.
+`getJournalContext?chatId=` returns bounded open-journal context
+(`entries`, `contextText`, `truncated`); bounds come from
+`JOURNAL_CONTEXT_MAX_CHARS` (default 6000, cap 12000) and
+`JOURNAL_CONTEXT_MAX_ENTRIES` (default 12).
+
+`reserveModelQuota` (`provider`, `limit`) atomically reserves one daily
+provider request in `model_quota_usage` before the provider call and
+returns `allowed`, `used`, `limit`, `remaining`, `quotaDate`
+(America/Los_Angeles date). It backs the Gemini free-tier hard limit
+(`GEMINI_DAILY_LIMIT`, default 20): exhausted quota skips Gemini with a
+clear result/journal note and no paid fallback. A reservation counts even
+if the provider call then fails.
+
+Provider calls go through one OpenAI-compatible adapter and are never
+auto-retried: network/timeout/invalid-JSON/5xx outcomes are `unknown`
+(the call may have been billed), definite 4xx are classified separately,
+and failures are committed as a user-visible result instead of stranding
+a started execution. Replies up to 32768 chars are stored whole in the
+outbox and split into ≤4096-char Telegram chunks at delivery; a retry
+after a mid-chunk failure may duplicate earlier chunks (at-least-once).

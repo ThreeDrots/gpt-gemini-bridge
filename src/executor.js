@@ -1,8 +1,11 @@
 // Shared execution logic for the Worker webhook path and Coordinator Alarm
-// recovery. Slice 1 still uses a placeholder model; real providers plug into
-// executeTask without changing the fencing protocol around it.
+// recovery. Slice 3 plugs cheap API workers into executeTask without
+// changing the fencing protocol around it. Legacy placeholder payloads
+// (accepted before slice 3) still finish with the placeholder reply so an
+// in-flight old task is not silently rerouted to a paid provider.
+import { runWorkers } from "./model-adapter.js";
 
-export const START_MESSAGE = "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы.";
+export const START_MESSAGE = "Three Drots на связи! 🥔\n\nПиши задачу — работают все подключённые дешёвые воркеры. Выбор: /only qwen задача, /qwen задача, «работают Скайнет и Вова: задача». Закрытая задача: /closed задача. Настоящая Аня на пульте в Muse, в боте её API нет.";
 export const EMPTY_GPT_MESSAGE = "Напиши сообщение после команды /gpt или просто отправь текст.";
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20000;
 // Lease/claim TTL is 60s. Cap heartbeat at half the TTL so a bad env value
@@ -30,8 +33,13 @@ export async function prepareExecution(prepare) {
   return prepare();
 }
 
-export async function executeTask(payload) {
-  return placeholderReply(payload);
+export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null } = {}) {
+  if (payload.operation === "telegram_start" || payload.modelRoute === "system" ||
+      payload.modelRoute === "placeholder" || !payload.normalizedText) {
+    return placeholderReply(payload);
+  }
+  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota });
+  return result.reply;
 }
 
 export async function finalizeExecution(finalize, prepared, reply) {

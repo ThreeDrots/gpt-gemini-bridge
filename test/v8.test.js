@@ -439,8 +439,8 @@ describe("Three Drots V8 slice 1", () => {
       runMigrations(sql, MIGRATIONS, now + 1000);
       runMigrations(sql, MIGRATIONS, now + 2000);
 
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
-      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(9);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(10);
       expect(sql.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='update_dedup'`).toArray()).toHaveLength(0);
       const inbound = sql.exec(
         `SELECT updateId, taskId, requestHash, status FROM inbound_updates ORDER BY updateId`,
@@ -476,6 +476,7 @@ describe("Three Drots V8 webhook integration", () => {
     INTERNAL_SECRET: "test_secret",
     RECONCILE_SECRET: "test_reconcile_secret",
     TELEGRAM_ALLOWED_USER_IDS: "123456",
+    QWEN_API_KEY: "test-qwen-key",
   };
   const headers = { "X-Telegram-Bot-Api-Secret-Token": "test_secret", "Content-Type": "application/json" };
   let originalFetch;
@@ -489,6 +490,11 @@ describe("Three Drots V8 webhook integration", () => {
       if (target.startsWith("https://api.telegram.org/bottest_token/sendMessage")) {
         telegramCalls.push(JSON.parse(init.body));
         return new Response(JSON.stringify({ ok: true, result: { message_id: telegramCalls.length } }), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (target.includes("/chat/completions")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: "[AI Router] Ответ на: lost claim" } }] }), {
           status: 200, headers: { "Content-Type": "application/json" },
         });
       }
@@ -511,6 +517,7 @@ describe("Three Drots V8 webhook integration", () => {
     const updateId = 9101;
     const payload = await acceptPayload({
       chatId: "123456", updateId, normalizedText: "lost claim",
+      modelRoute: "qwen", participants: ["qwen"], visibility: "open", payloadVersion: 2,
     });
     const task = await acceptTask(testEnv, payload);
     const claimRequestId = await sha256(`${task.taskId}:1:claim-v1`);

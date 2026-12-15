@@ -8,9 +8,13 @@ import {
   claimDelivery,
   markDelivered,
   markDeliveryFailed,
+  getJournalContext,
+  reserveModelQuota,
 } from "../coordinator/client.js";
 import { ThreeDrotsCoordinator } from "./ThreeDrotsCoordinator.js";
-import { runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from "./executor.js";
+import { executeTask, runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from "./executor.js";
+import { boundText, summarizeJournalEntry } from "./journal.js";
+import { defaultWorkerIds, parseRouting } from "./workers.js";
 import { sendTelegramMessage } from "./telegram.js";
 
 export { ThreeDrotsCoordinator };
@@ -18,7 +22,7 @@ export { ThreeDrotsCoordinator };
 const WEBHOOK_PATH = "/webhook";
 const WORKER_ID = "telegram-worker-v1";
 const MAX_MESSAGE_LENGTH = 3800;
-const PAYLOAD_VERSION = 1;
+const PAYLOAD_VERSION = 2;
 const CONTRACT_VERSION = 1;
 
 function json(data, status = 200) {
@@ -97,21 +101,25 @@ function parseAllowlist(env) {
   return ids.size ? ids : null;
 }
 
-function extractUserText(rawText) {
-  let text = rawText.trim();
-  text = text.replace(/^\/gpt(?:@\w+)?(?:\s+|$)/i, "");
-  return text.trim().slice(0, MAX_MESSAGE_LENGTH);
-}
-
 async function processMessage(message, updateId, env) {
   const chatId = String(message.chat.id);
   const rawText = message.text.trim();
   if (!rawText) return;
 
   const isStart = /^\/start(?:@\w+)?(?:\s|$)/i.test(rawText);
-  const normalizedText = isStart ? "/start" : extractUserText(rawText);
+  const routing = isStart
+    ? { taskText: "/start", participantIds: [], visibility: "open", explicit: true }
+    : parseRouting(rawText);
+  const normalizedText = routing.taskText.slice(0, MAX_MESSAGE_LENGTH);
   const operation = isStart ? "telegram_start" : "telegram_message";
-  const modelRoute = isStart ? "system" : "placeholder";
+  // Default selection = all configured cheap workers at accept time. The
+  // resolved list is stored in the payload, so alarm recovery runs exactly
+  // the same participants instead of re-deciding after a config change.
+  const participants = isStart ? [] : (routing.participantIds === null
+    ? defaultWorkerIds(env)
+    : routing.participantIds);
+  const visibility = routing.visibility;
+  const modelRoute = isStart ? "system" : (participants.length ? participants.join(",") : "none");
   const scope = `telegram:${chatId}`;
   const key = String(updateId);
   const taskId = `telegram_${updateId}`;
@@ -121,6 +129,8 @@ async function processMessage(message, updateId, env) {
     operation,
     normalizedText,
     modelRoute,
+    participants,
+    visibility,
     payloadVersion: PAYLOAD_VERSION,
     contractVersion: CONTRACT_VERSION,
   };
@@ -207,6 +217,24 @@ async function processMessage(message, updateId, env) {
         }
         return claim;
       },
+      execute: async (taskPayload) => {
+        let journalContextText = "";
+        if (taskPayload.operation !== "telegram_start" && taskPayload.normalizedText) {
+          try {
+            const journal = await getJournalContext(env, { chatId });
+            journalContextText = journal.contextText || "";
+          } catch (error) {
+            // Journal is context, not the task itself: degrade to no journal
+            // rather than strand a started execution. Closed tasks still
+            // read the open journal; they just never write into it.
+            console.error("JOURNAL_CONTEXT_FAILED", { code: error?.code || "UNKNOWN" });
+          }
+        }
+        return executeTask(taskPayload, {
+          env, journalContextText,
+          reserveQuota: ({ provider, limit }) => reserveModelQuota(env, { provider, limit }),
+        });
+      },
       heartbeat: async (claim) => heartbeat(env, {
         scope,
         operation,
@@ -231,7 +259,13 @@ async function processMessage(message, updateId, env) {
         claimToken: claim.claimToken,
         claimEpoch: claim.claimEpoch,
         workerId: WORKER_ID,
-        historyRecord: { chatId, model: modelRoute, role: "assistant", content: replyText },
+        historyRecord: { chatId, model: modelRoute, role: "assistant", content: boundText(replyText, 4000) },
+        journalRecord: isStart || !normalizedText || visibility === "closed" ? null : {
+          chatId,
+          participants,
+          summary: summarizeJournalEntry({ taskText: normalizedText, reply: replyText, participants }),
+          visibility: "open",
+        },
         botScope: "telegram",
         updateId,
       }),

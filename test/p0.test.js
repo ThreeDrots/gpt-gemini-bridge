@@ -228,7 +228,7 @@ describe("Three Drots V21 P0", () => {
       sql.exec(`INSERT INTO coordinator_leases (taskId,workerId,leaseToken,attempt,leaseExpiresAt) VALUES ('t4','w','l',1,?)`, migrationNow + 50000);
       runMigrations(sql, MIGRATIONS, migrationNow);
       const version = sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v;
-      expect(version).toBe(9);
+      expect(version).toBe(10);
       const statuses = sql.exec(`SELECT status FROM idempotency_keys ORDER BY key`).toArray().map((x) => x.status);
       expect(statuses).toEqual(["processing", "claimed", "completed", "failed", "unknown"]);
       const unknown = sql.exec(`SELECT unknownSince, unknownExpiresAt FROM idempotency_keys WHERE key='k4'`).one();

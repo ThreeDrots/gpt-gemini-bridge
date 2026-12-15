@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "vitest run test/client.test.js && vitest run test/coordinator.test.js && vitest run test/worker.test.js && vitest run test/integration.test.js && vitest run test/p0.test.js && vitest run test/v8.test.js && vitest run test/v8-slice2.test.js"
+    "test": "vitest run test/client.test.js && vitest run test/coordinator.test.js && vitest run test/worker.test.js && vitest run test/integration.test.js && vitest run test/p0.test.js && vitest run test/v8.test.js && vitest run test/v8-slice2.test.js && vitest run test/v8-slice3.test.js"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.6.2",
