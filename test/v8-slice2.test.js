@@ -308,7 +308,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
     });
   });
 
-  it("migrates populated V8 to V9 without inventing deliveries for legacy completed", async () => {
+  it("migrates populated V8 to V9 preserving rows, tombstones, related tables and indexes; rerun is idempotent", async () => {
     const stub = stubFor("migration-v8-v9");
     await runInDurableObject(stub, (_i, state) => {
       const sql = state.storage.sql;
@@ -316,19 +316,130 @@ describe("Three Drots V8 slice 2 outbox", () => {
         `SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type IN ('trigger','table') ORDER BY type DESC, name`,
       ).toArray();
       for (const object of objects) sql.exec(`DROP ${object.type === "trigger" ? "TRIGGER" : "TABLE"} IF EXISTS "${object.name}"`);
-      const now = Date.now();
+      const now = 1700000000000;
       runMigrations(sql, MIGRATIONS.slice(0, 8), now);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(8);
+
+      // Every V8 idempotency status, with claim/unknown/terminal fields set.
+      const idemRows = [
+        ["7001", "processing", null, null, null, null],
+        ["7002", "claimed", "claim-7002", "worker-a", now + 60000, null],
+        ["7003", "completed", null, null, null, '{"chatId":"123","text":"done"}'],
+        ["7004", "failed", null, null, null, null],
+        ["7005", "unknown", "claim-7005", "worker-b", now - 1000, null],
+      ];
+      for (const [key, status, claimToken, claimedBy, claimExpiresAt, responseData] of idemRows) {
+        sql.exec(
+          `INSERT INTO idempotency_keys
+             (scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt, attempt,
+              claimToken, claimedBy, claimExpiresAt, unknownSince, unknownExpiresAt, terminalContext,
+              claimRequestId, claimEpoch, executionStartedAt, executionDeadline)
+           VALUES ('telegram:123','telegram_message',?,?,'hash-' || ?,?,?,?, ?,2,?,?,?,?,?,?,?,?,?,?)`,
+          key, `telegram_${key}`, key, responseData, status, now + 86400000, now - 5000,
+          claimToken, claimedBy, claimExpiresAt,
+          status === "unknown" ? now - 4000 : null,
+          status === "unknown" ? now + 604800000 : null,
+          status === "unknown" ? '{"reason":"lease-expired"}' : null,
+          `claim-req-${key}`, 3, now - 3000, now + 300000,
+        );
+      }
+      // Tombstones for every V8 sourceStatus.
+      for (const [key, sourceStatus] of [["7101", "unknown"], ["7102", "completed"], ["7103", "failed"]]) {
+        sql.exec(
+          `INSERT INTO idempotency_tombstones
+             (scope, operation, key, taskId, requestHash, reason, sourceStatus, terminalContext, createdAt, retentionExpiresAt)
+           VALUES ('telegram:123','telegram_message',?,?,'hash-' || ?,'expired',?,'{"kept":true}',?,?)`,
+          key, `telegram_${key}`, key, sourceStatus, now - 2000, now + 86400000,
+        );
+      }
+      // Related tables: inbound dedup in several states, payload, lease,
+      // history, note, confirmation, dedup interval.
+      const inboundRows = [
+        [7001, "processing", "pending", null], [7003, "completed", "applied", null],
+        [7004, "failed", "failed", null], [7005, "unknown", "pending", null],
+        [7006, "retired", "applied", now - 1000],
+      ];
+      for (const [updateId, status, outcome, retiredAt] of inboundRows) {
+        sql.exec(
+          `INSERT INTO inbound_updates
+             (botScope, updateId, chatId, taskId, requestHash, status, outcome, leaseToken, attempt, leaseExpiresAt, createdAt, updatedAt, retiredAt)
+           VALUES ('telegram',?,'123',?,'hash-' || ?,?,?,'lease-' || ?,1,?,?,?,?)`,
+          updateId, `telegram_${updateId}`, updateId, status, outcome, updateId,
+          now + 60000, now - 5000, now - 1000, retiredAt,
+        );
+      }
+      sql.exec(
+        `INSERT INTO task_payloads
+           (taskId, scope, operation, key, chatId, updateId, normalizedText, modelRoute, requestHash,
+            payloadVersion, contractVersion, createdAt, payloadExpiresAt, terminalAt)
+         VALUES ('telegram_7002','telegram:123','telegram_message','7002','123',7002,'hello v8','placeholder','hash-7002',1,1,?,?,NULL)`,
+        now - 5000, now + 86400000,
+      );
+      sql.exec(
+        `INSERT INTO coordinator_leases (taskId, workerId, leaseToken, attempt, leaseExpiresAt, executionDeadline)
+         VALUES ('telegram_7002','worker-a','lease-7002',2,?,?)`,
+        now + 60000, now + 300000,
+      );
+      sql.exec(`INSERT INTO chat_history (id, chatId, model, role, content, createdAt) VALUES ('h1','123','placeholder','assistant','done',?)`, now - 4000);
+      sql.exec(`INSERT INTO project_notes (id, text, tags, createdAt, updatedAt, createdBy, sourceChatId) VALUES ('n1','keep me','v8',?,?,'anya','123')`, now - 4000, now - 1000);
+      sql.exec(`INSERT INTO confirmations (id, chatId, actionType, status, payload, expiresAt, createdAt) VALUES ('c1','123','deploy','pending','{}',?,?)`, now + 60000, now - 4000);
+      sql.exec(`INSERT INTO dedup_tombstone_intervals (botScope, sourceScope, sourceEpoch, rangeStart, rangeEnd, createdAt) VALUES ('telegram','telegram:123',1,6000,6010,?)`, now - 4000);
+
+      const snapshot = () => ({
+        idem: sql.exec(`SELECT * FROM idempotency_keys ORDER BY key`).toArray(),
+        tombstones: sql.exec(`SELECT * FROM idempotency_tombstones ORDER BY key`).toArray(),
+        inbound: sql.exec(`SELECT * FROM inbound_updates ORDER BY updateId`).toArray(),
+        payloads: sql.exec(`SELECT * FROM task_payloads ORDER BY taskId`).toArray(),
+        leases: sql.exec(`SELECT * FROM coordinator_leases ORDER BY taskId`).toArray(),
+        history: sql.exec(`SELECT * FROM chat_history ORDER BY id`).toArray(),
+        notes: sql.exec(`SELECT * FROM project_notes ORDER BY id`).toArray(),
+        confirmations: sql.exec(`SELECT * FROM confirmations ORDER BY id`).toArray(),
+        intervals: sql.exec(`SELECT * FROM dedup_tombstone_intervals ORDER BY rangeStart`).toArray(),
+      });
+      const before = snapshot();
+      expect(before.idem.map((r) => r.status)).toEqual(["processing", "claimed", "completed", "failed", "unknown"]);
+      expect(before.tombstones.map((r) => r.sourceStatus)).toEqual(["unknown", "completed", "failed"]);
+
+      runMigrations(sql, MIGRATIONS, now + 1000);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+      // All pre-existing values survive the table rebuilds byte for byte.
+      expect(snapshot()).toEqual(before);
+      // Legacy completed is not backfilled into invented deliveries.
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
+      // Indexes on rebuilt and new tables exist.
+      const indexes = sql.exec(
+        `SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+      ).toArray().map((r) => r.name);
+      for (const name of [
+        "idx_idem_status_expiry", "idx_idem_expiry", "idx_idem_task", "idx_idem_unknown_expiry",
+        "idx_idem_claim_expiry", "idx_idem_deadline", "idx_tombstone_task", "idx_tombstone_expiry",
+        "idx_outbox_due", "idx_outbox_claim_expiry", "idx_outbox_task",
+        "idx_inbound_status_updated", "idx_inbound_task", "idx_task_payload_expiry",
+      ]) expect(indexes).toContain(name);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM migration_audit WHERE migrationVersion=9`).one().n).toBe(1);
+
+      // Rerunning the full migration set changes nothing.
+      runMigrations(sql, MIGRATIONS, now + 2000);
+      runMigrations(sql, MIGRATIONS, now + 3000);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+      expect(snapshot()).toEqual(before);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM migration_audit WHERE migrationVersion=9`).one().n).toBe(1);
+
+      // New V9 statuses are accepted by the rebuilt CHECK constraints.
       sql.exec(
         `INSERT INTO idempotency_keys
-           (scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt, attempt, claimEpoch, executionDeadline)
-         VALUES ('telegram:123','telegram_message','7003','telegram_7003','hash','{"chatId":"123","text":"done"}','completed',?,?,1,1,?)`,
-        now + 86400000, now, now + 300000,
+           (scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt, attempt, claimEpoch)
+         VALUES ('telegram:123','telegram_message','7007','telegram_7007','hash-7007','{"text":"ready"}','result_ready',?,?,1,1)`,
+        now + 86400000, now,
       );
-      runMigrations(sql, MIGRATIONS, now + 1000);
-      runMigrations(sql, MIGRATIONS, now + 2000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
-      expect(sql.exec(`SELECT status FROM idempotency_keys WHERE key='7003'`).one().status).toBe("completed");
-      expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
+      sql.exec(
+        `INSERT INTO idempotency_tombstones
+           (scope, operation, key, taskId, requestHash, reason, sourceStatus, terminalContext, createdAt, retentionExpiresAt)
+         VALUES ('telegram:123','telegram_message','7104','telegram_7104','hash-7104','expired','delivered',NULL,?,?)`,
+        now, now + 86400000,
+      );
+      expect(sql.exec(`SELECT status FROM idempotency_keys WHERE key='7007'`).one().status).toBe("result_ready");
     });
   });
 
@@ -446,6 +557,67 @@ describe("Three Drots V8 slice 2 webhook delivery", () => {
     const delivered = await getDeliveryState(testEnv, { scope: "telegram:123456", operation: "telegram_message", key: "9211" });
     expect(delivered.taskStatus).toBe("delivered");
     const third = await webhook();
+    expect(third.status).toBe(200);
+    expect(telegramCalls).toHaveLength(2);
+  });
+
+  it("crash after real Telegram send, before markDelivered: lease expiry + Alarm retries (duplicate), then delivered and stops", async () => {
+    const update = {
+      update_id: 9212,
+      message: { from: { id: 123456 }, text: "crash window", chat: { id: 123456 } },
+    };
+    // First markDelivered never reaches the coordinator: the worker dies /
+    // the mark response is lost after Telegram already accepted the send.
+    let markAttempts = 0;
+    const crashingEnv = {
+      ...testEnv,
+      THREE_DROTS_COORDINATOR: {
+        idFromName: (name) => testEnv.THREE_DROTS_COORDINATOR.idFromName(name),
+        get: (id) => {
+          const real = testEnv.THREE_DROTS_COORDINATOR.get(id);
+          return {
+            fetch: async (url, init) => {
+              if (String(url).includes("/markDelivered")) {
+                markAttempts += 1;
+                if (markAttempts === 1) throw new Error("simulated crash before markDelivered");
+              }
+              return real.fetch(url, init);
+            },
+          };
+        },
+      },
+    };
+    const first = await worker.fetch(new Request("https://example.com/webhook", {
+      method: "POST", headers, body: JSON.stringify(update),
+    }), crashingEnv);
+    expect(first.status).toBe(200);
+    // The first send really happened through sendTelegramMessage.
+    expect(telegramCalls).toHaveLength(1);
+    expect(markAttempts).toBe(1);
+    const stuck = await getDeliveryState(testEnv, { scope: "telegram:123456", operation: "telegram_message", key: "9212" });
+    expect(stuck.taskStatus).toBe("result_ready");
+    expect(stuck.delivery.status).toBe("sending");
+    expect(stuck.delivery.attemptCount).toBe(1);
+
+    // Lease expires with no mark: Alarm must retry, producing a duplicate
+    // visible message (at-least-once), then record delivered.
+    const stub = testEnv.THREE_DROTS_COORDINATOR.get(testEnv.THREE_DROTS_COORDINATOR.idFromName("main"));
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(`UPDATE delivery_outbox SET claimExpiresAt=? WHERE updateId=9212`, Date.now() - 1);
+    });
+    await runInDurableObject(stub, async (instance) => instance.alarm());
+    expect(telegramCalls).toHaveLength(2);
+    expect(telegramCalls[1]).toEqual(telegramCalls[0]);
+    const delivered = await getDeliveryState(testEnv, { scope: "telegram:123456", operation: "telegram_message", key: "9212" });
+    expect(delivered.taskStatus).toBe("delivered");
+    expect(delivered.delivery.status).toBe("delivered");
+    expect(delivered.delivery.attemptCount).toBe(2);
+    expect(delivered.delivery.telegramMessageId).toBe(2);
+
+    // Delivered is final: a repeat webhook sends nothing more.
+    const third = await worker.fetch(new Request("https://example.com/webhook", {
+      method: "POST", headers, body: JSON.stringify(update),
+    }), testEnv);
     expect(third.status).toBe(200);
     expect(telegramCalls).toHaveLength(2);
   });
