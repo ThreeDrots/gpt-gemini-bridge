@@ -116,6 +116,77 @@ export const MIGRATIONS = [
       sql.exec(`CREATE TRIGGER confirmations_transition_guard BEFORE UPDATE OF status ON confirmations WHEN NOT (OLD.status='pending' AND NEW.status IN ('executed','expired')) BEGIN SELECT RAISE(ABORT, 'CONFIRMATION_TRANSITION_INVALID'); END;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (7, 'v7_confirmations_transition_guard', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ allowed: ['pending->executed','pending->expired'] }), migrationNow);
     }
-  }
+  },
+  {
+    version: 8,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS migration_audit (migrationVersion INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (migrationVersion, event));`);
 
+      // inbound_updates is the sole Telegram dedup source from V8 onward.
+      // Legacy update_dedup rows are copied once, then the old table is dropped.
+      sql.exec(`CREATE TABLE IF NOT EXISTS inbound_updates (
+        botScope TEXT NOT NULL,
+        updateId INTEGER NOT NULL,
+        chatId TEXT NOT NULL,
+        taskId TEXT,
+        requestHash TEXT,
+        status TEXT NOT NULL CHECK(status IN ('processing','completed','failed','unknown','retired')),
+        outcome TEXT NOT NULL CHECK(outcome IN ('applied','ignored','failed','pending')),
+        leaseToken TEXT NOT NULL DEFAULT '',
+        attempt INTEGER NOT NULL DEFAULT 1,
+        leaseExpiresAt INTEGER NOT NULL DEFAULT 0,
+        createdAt INTEGER NOT NULL DEFAULT 0,
+        updatedAt INTEGER NOT NULL DEFAULT 0,
+        retiredAt INTEGER,
+        PRIMARY KEY (botScope, updateId)
+      );`);
+      const legacyDedup = sql.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='update_dedup'`).toArray()[0];
+      if (legacyDedup) {
+        sql.exec(`INSERT OR IGNORE INTO inbound_updates
+          (botScope, updateId, chatId, taskId, requestHash, status, outcome, leaseToken, attempt, leaseExpiresAt, createdAt, updatedAt, retiredAt)
+          SELECT botScope, updateId, chatId, NULL, NULL, status, outcome, leaseToken, attempt, leaseExpiresAt, updatedAt, updatedAt, retiredAt
+          FROM update_dedup`);
+        sql.exec(`DROP TABLE update_dedup;`);
+      }
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_inbound_status_updated ON inbound_updates(status, updatedAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_inbound_task ON inbound_updates(taskId);`);
+
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN claimRequestId TEXT;`);
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN claimEpoch INTEGER NOT NULL DEFAULT 0;`);
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN executionStartedAt INTEGER;`);
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN executionDeadline INTEGER;`);
+      sql.exec(`ALTER TABLE coordinator_leases ADD COLUMN executionDeadline INTEGER;`);
+      sql.exec(`UPDATE idempotency_keys SET executionDeadline = createdAt + 300000
+        WHERE executionDeadline IS NULL AND status IN ('processing','claimed');`);
+      sql.exec(`UPDATE coordinator_leases SET executionDeadline = leaseExpiresAt + 240000
+        WHERE executionDeadline IS NULL;`);
+
+      sql.exec(`CREATE TABLE IF NOT EXISTS task_payloads (
+        taskId TEXT NOT NULL PRIMARY KEY,
+        scope TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        key TEXT NOT NULL,
+        chatId TEXT NOT NULL,
+        updateId INTEGER NOT NULL,
+        normalizedText TEXT NOT NULL CHECK(length(normalizedText) <= 3800),
+        modelRoute TEXT NOT NULL,
+        requestHash TEXT NOT NULL,
+        payloadVersion INTEGER NOT NULL,
+        contractVersion INTEGER NOT NULL,
+        createdAt INTEGER NOT NULL,
+        payloadExpiresAt INTEGER NOT NULL,
+        terminalAt INTEGER,
+        UNIQUE(scope, operation, key)
+      );`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_task_payload_expiry ON task_payloads(payloadExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_task_payload_terminal_expiry ON task_payloads(terminalAt, payloadExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_idem_deadline ON idempotency_keys(status, executionDeadline);`);
+
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt)
+        VALUES (8, 'v8_accepted_payload_claim_fencing', ?, ?)
+        ON CONFLICT(migrationVersion, event) DO NOTHING`,
+        JSON.stringify({ inboundUpdates: true, taskPayloads: true, claimEpoch: true, executionStartedAt: true, executionDeadline: true }),
+        migrationNow);
+    }
+  }
 ];

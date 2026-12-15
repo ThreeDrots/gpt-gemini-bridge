@@ -10,7 +10,7 @@ export class CoordinatorError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 30000;
-const KNOWN_STATUSES = new Set(["processing", "claimed", "completed", "failed", "unknown"]);
+const KNOWN_STATUSES = new Set(["accepted", "processing", "claimed", "completed", "failed", "unknown"]);
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -35,15 +35,46 @@ function invalidResponse(status, field) {
 function validateData(endpoint, data, status) {
   if (!isRecord(data)) throw invalidResponse(status, "data");
 
-  if (endpoint === "createTask") {
+  if (endpoint === "createTask" || endpoint === "acceptTask") {
     if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
     if (!isNonEmptyString(data.leaseToken)) throw invalidResponse(status, "data.leaseToken");
     if (!isPositiveInteger(data.attempt)) throw invalidResponse(status, "data.attempt");
     if (!isPositiveInteger(data.leaseExpiresAt)) throw invalidResponse(status, "data.leaseExpiresAt");
-  } else if (endpoint === "claimExecution") {
+    if (endpoint === "acceptTask") {
+      if (!["accepted", "processing", "claimed"].includes(data.status)) throw invalidResponse(status, "data.status");
+      if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
+      if (!Number.isInteger(data.claimEpoch) || data.claimEpoch < 0) throw invalidResponse(status, "data.claimEpoch");
+      if (!(data.executionStartedAt === null || isPositiveInteger(data.executionStartedAt))) {
+        throw invalidResponse(status, "data.executionStartedAt");
+      }
+    }
+  } else if (endpoint === "claimExecution" || endpoint === "recoverClaim") {
     if (data.status !== "claimed") throw invalidResponse(status, "data.status");
     if (!isNonEmptyString(data.claimToken)) throw invalidResponse(status, "data.claimToken");
     if (!isPositiveInteger(data.claimExpiresAt)) throw invalidResponse(status, "data.claimExpiresAt");
+    if (!isNonEmptyString(data.claimRequestId)) throw invalidResponse(status, "data.claimRequestId");
+    if (!isPositiveInteger(data.claimEpoch)) throw invalidResponse(status, "data.claimEpoch");
+    if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
+  } else if (endpoint === "heartbeat") {
+    if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
+    if (!isPositiveInteger(data.leaseExpiresAt)) throw invalidResponse(status, "data.leaseExpiresAt");
+    if (!isPositiveInteger(data.claimExpiresAt)) throw invalidResponse(status, "data.claimExpiresAt");
+    if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
+  } else if (endpoint === "startExecution") {
+    if (data.status !== "claimed") throw invalidResponse(status, "data.status");
+    if (!isPositiveInteger(data.executionStartedAt)) throw invalidResponse(status, "data.executionStartedAt");
+    if (!isPositiveInteger(data.claimEpoch)) throw invalidResponse(status, "data.claimEpoch");
+    if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
+  } else if (endpoint === "getRecoveryState") {
+    if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
+    if (!isNonEmptyString(data.classification)) throw invalidResponse(status, "data.classification");
+    if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
+    if (!isPositiveInteger(data.attempt)) throw invalidResponse(status, "data.attempt");
+    if (!Number.isInteger(data.claimEpoch) || data.claimEpoch < 0) throw invalidResponse(status, "data.claimEpoch");
+    if (typeof data.payloadPresent !== "boolean") throw invalidResponse(status, "data.payloadPresent");
+  } else if (endpoint === "retirePayload") {
+    if (typeof data.retired !== "boolean") throw invalidResponse(status, "data.retired");
+    if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
   } else if (endpoint === "getStatus") {
     if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
     if (!("responseData" in data) || (data.responseData !== null && !isRecord(data.responseData))) {
@@ -153,8 +184,24 @@ export async function createTask(env, payload, options) {
   return coordinatorRequest(env, "createTask", { payload, options });
 }
 
+export async function acceptTask(env, payload, options) {
+  return coordinatorRequest(env, "acceptTask", { payload, options });
+}
+
 export async function claimExecution(env, payload, options) {
   return coordinatorRequest(env, "claimExecution", { payload, options });
+}
+
+export async function recoverClaim(env, payload, options) {
+  return coordinatorRequest(env, "recoverClaim", { payload, options });
+}
+
+export async function heartbeat(env, payload, options) {
+  return coordinatorRequest(env, "heartbeat", { payload, options });
+}
+
+export async function startExecution(env, payload, options) {
+  return coordinatorRequest(env, "startExecution", { payload, options });
 }
 
 export async function commitResult(env, payload, options) {
@@ -164,4 +211,14 @@ export async function commitResult(env, payload, options) {
 export async function getStatus(env, { scope, operation, key }, options) {
   const query = new URLSearchParams({ scope, operation, key });
   return coordinatorRequest(env, "getStatus", { method: "GET", query, options });
+}
+
+
+export async function getRecoveryState(env, { scope, operation, key }, options) {
+  const query = new URLSearchParams({ scope, operation, key });
+  return coordinatorRequest(env, "getRecoveryState", { method: "GET", query, options });
+}
+
+export async function retirePayload(env, payload, options) {
+  return coordinatorRequest(env, "retirePayload", { payload, options });
 }

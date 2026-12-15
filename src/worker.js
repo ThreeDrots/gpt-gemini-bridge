@@ -1,12 +1,21 @@
-import { createTask, claimExecution, commitResult, getStatus } from "../coordinator/client.js";
+import {
+  acceptTask,
+  claimExecution,
+  recoverClaim,
+  startExecution,
+  commitResult,
+  getStatus,
+} from "../coordinator/client.js";
 import { ThreeDrotsCoordinator } from "./ThreeDrotsCoordinator.js";
+import { runPreparedExecution } from "./executor.js";
 
 export { ThreeDrotsCoordinator };
 
 const WEBHOOK_PATH = "/webhook";
 const WORKER_ID = "telegram-worker-v1";
 const MAX_MESSAGE_LENGTH = 3800;
-const START_MESSAGE = "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы.";
+const PAYLOAD_VERSION = 1;
+const CONTRACT_VERSION = 1;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
@@ -26,6 +35,14 @@ async function sha256(value) {
   return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function canonicalJson(value) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+}
+
 async function sendTelegram(env, chatId, messageText) {
   if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is missing");
   const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -42,6 +59,15 @@ async function sendTelegram(env, chatId, messageText) {
   if (!response.ok || result?.ok !== true) throw new Error("Telegram sendMessage failed");
 }
 
+function parseAllowlist(env) {
+  const raw = env.TELEGRAM_ALLOWED_USER_IDS;
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const ids = new Set(
+    raw.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean),
+  );
+  return ids.size ? ids : null;
+}
+
 function extractUserText(rawText) {
   let text = rawText.trim();
   text = text.replace(/^\/gpt(?:@\w+)?(?:\s+|$)/i, "");
@@ -54,49 +80,116 @@ async function processMessage(message, updateId, env) {
   if (!rawText) return;
 
   const isStart = /^\/start(?:@\w+)?(?:\s|$)/i.test(rawText);
-  const userText = isStart ? "/start" : extractUserText(rawText);
-  if (!userText) {
-    await sendTelegram(env, chatId, "Напиши сообщение после команды /gpt или просто отправь текст.");
-    return;
-  }
-
-  const scope = `telegram:${chatId}`;
+  const normalizedText = isStart ? "/start" : extractUserText(rawText);
   const operation = isStart ? "telegram_start" : "telegram_message";
+  const modelRoute = isStart ? "system" : "placeholder";
+  const scope = `telegram:${chatId}`;
   const key = String(updateId);
   const taskId = `telegram_${updateId}`;
-  const requestHash = await sha256(JSON.stringify({ chatId, updateId, operation, text: userText }));
+  const payload = {
+    chatId,
+    updateId,
+    operation,
+    normalizedText,
+    modelRoute,
+    payloadVersion: PAYLOAD_VERSION,
+    contractVersion: CONTRACT_VERSION,
+  };
+  const requestHash = await sha256(canonicalJson(payload));
 
   try {
-    const task = await createTask(env, { taskId, workerId: WORKER_ID, scope, operation, key, requestHash });
-    const claim = await claimExecution(env, { scope, operation, key, workerId: WORKER_ID, leaseToken: task.leaseToken });
-
-    // Placeholder reply until a real model is connected; /start is a fixed system reply.
-    const reply = isStart ? START_MESSAGE : `[AI Router] Ответ на: ${userText}`;
-
-    await commitResult(env, {
-      scope, operation, key, requestHash,
-      responseData: { chatId, updateId, text: reply },
-      taskId: task.taskId, leaseToken: task.leaseToken, attempt: task.attempt, claimToken: claim.claimToken,
+    const task = await acceptTask(env, {
+      botScope: "telegram",
+      taskId,
       workerId: WORKER_ID,
-      historyRecord: { chatId, model: isStart ? "system" : "placeholder", role: "assistant", content: reply },
+      scope,
+      operation,
+      key,
+      requestHash,
+      ...payload,
     });
-    
+    const claimRequestId = await sha256(`${task.taskId}:${task.attempt}:claim-v1`);
+
+    const { reply } = await runPreparedExecution({
+      payload,
+      prepare: async () => {
+        let claim;
+        if (task.status === "claimed") {
+          if (task.executionStartedAt) {
+            const error = new Error("Execution already started");
+            error.code = "EXECUTION_ALREADY_STARTED";
+            throw error;
+          }
+          claim = await recoverClaim(env, {
+            scope,
+            operation,
+            key,
+            taskId: task.taskId,
+            workerId: WORKER_ID,
+            leaseToken: task.leaseToken,
+            attempt: task.attempt,
+            claimRequestId,
+            expectedClaimEpoch: task.claimEpoch,
+          });
+        } else {
+          try {
+            claim = await claimExecution(env, {
+              scope,
+              operation,
+              key,
+              workerId: WORKER_ID,
+              leaseToken: task.leaseToken,
+              claimRequestId,
+            });
+          } catch (error) {
+            if (error?.code !== "ALREADY_CLAIMED") throw error;
+            claim = await recoverClaim(env, {
+              scope,
+              operation,
+              key,
+              taskId: task.taskId,
+              workerId: WORKER_ID,
+              leaseToken: task.leaseToken,
+              attempt: task.attempt,
+              claimRequestId,
+              expectedClaimEpoch: 1,
+            });
+          }
+        }
+        await startExecution(env, {
+          scope,
+          operation,
+          key,
+          taskId: task.taskId,
+          workerId: WORKER_ID,
+          leaseToken: task.leaseToken,
+          claimToken: claim.claimToken,
+          claimEpoch: claim.claimEpoch,
+          attempt: task.attempt,
+        });
+        return claim;
+      },
+      finalize: async (claim, replyText) => commitResult(env, {
+        scope,
+        operation,
+        key,
+        requestHash,
+        responseData: { chatId, updateId, text: replyText },
+        taskId: task.taskId,
+        leaseToken: task.leaseToken,
+        attempt: task.attempt,
+        claimToken: claim.claimToken,
+        claimEpoch: claim.claimEpoch,
+        workerId: WORKER_ID,
+        historyRecord: { chatId, model: modelRoute, role: "assistant", content: replyText },
+        botScope: "telegram",
+        updateId,
+      }),
+    });
+
     await sendTelegram(env, chatId, reply);
   } catch (error) {
-    if (error?.code === "INVALID_STATE_COMPLETED") {
-      try {
-        const status = await getStatus(env, { scope, operation, key });
-        if (status?.status === "completed" && status?.responseData?.text) {
-          await sendTelegram(env, chatId, status.responseData.text);
-          return; 
-        }
-      } catch (statusErr) {
-        console.error("STATUS_RECOVERY_FAILED", { updateId, code: statusErr?.code });
-        throw statusErr; 
-      }
-    }
-
-    if (error?.code === "ALREADY_CLAIMED") {
+    if (error?.code === "INVALID_STATE_COMPLETED" || error?.code === "ALREADY_CLAIMED") {
       try {
         const status = await getStatus(env, { scope, operation, key });
         if (status?.status === "completed" && status?.responseData?.text) {
@@ -107,11 +200,9 @@ async function processMessage(message, updateId, env) {
         console.error("STATUS_RECOVERY_FAILED", { updateId, code: statusErr?.code });
         throw statusErr;
       }
-      throw error;
     }
-
     console.error("MESSAGE_PROCESSING_FAILED", { updateId, code: error?.code || "UNKNOWN_ERROR" });
-    throw error; 
+    throw error;
   }
 }
 
@@ -130,10 +221,18 @@ export default {
     try { update = await request.json(); } catch { return json({ ok: false, error: "INVALID_JSON" }, 400); }
 
     if (!Number.isInteger(update?.update_id) || update.update_id <= 0) return json({ ok: true, ignored: true });
-    
-    const message = update.message || update.edited_message;
+    if (update.edited_message) return json({ ok: true, ignored: true });
+
+    const message = update.message;
     if (!message?.chat?.id && message?.chat?.id !== 0) return json({ ok: true, ignored: true });
     if (typeof message.text !== "string") return json({ ok: true, ignored: true });
+
+    const allowlist = parseAllowlist(env);
+    if (!allowlist) return json({ ok: false, error: "ALLOWLIST_MISSING" }, 500);
+    const fromId = message.from?.id;
+    if (!Number.isInteger(fromId) || !allowlist.has(String(fromId))) {
+      return json({ ok: true, ignored: true });
+    }
 
     try {
       await processMessage(message, update.update_id, env);

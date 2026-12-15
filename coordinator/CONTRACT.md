@@ -28,13 +28,56 @@ Success data:
 - `attempt`: positive integer
 - `leaseExpiresAt`: positive integer, epoch milliseconds
 
-### `claimExecution`
+### `acceptTask`
+
+Atomically accepts a Telegram update, stores the minimal payload
+(`chatId`, `updateId`, `operation`, `normalizedText`, `modelRoute`,
+`requestHash`, `payloadVersion`, `contractVersion`) and creates the
+`inbound_updates` dedup record. The same `updateId` with a different
+`requestHash` is `IDEMPOTENCY_CONFLICT`.
+
+Success data includes `status` (`accepted` or existing `claimed`),
+`taskId`, `leaseToken`, `attempt`, `leaseExpiresAt`, `executionDeadline`,
+`claimEpoch`, and `executionStartedAt`.
+
+### `claimExecution` / `recoverClaim`
 
 Success data:
 
 - `status`: exactly `claimed`
 - `claimToken`: non-empty string
 - `claimExpiresAt`: positive integer, epoch milliseconds
+- `claimRequestId`: deterministic `sha256(taskId + ":" + attempt + ":claim-v1")`
+- `claimEpoch`: positive integer fencing epoch
+- `executionDeadline`: immutable absolute deadline, epoch milliseconds
+
+`recoverClaim` is allowed only before `startExecution`, with the same
+`claimRequestId` and `expectedClaimEpoch`. It atomically rotates the claim
+token and increments `claimEpoch`; the old token/epoch cannot commit.
+
+### `heartbeat`
+
+Extends lease and claim only when worker, lease token, claim token, claim
+epoch, attempt, state, and unexpired claim all match. Extension is capped by
+the immutable `executionDeadline`. Success data returns `status`,
+`leaseExpiresAt`, `claimExpiresAt`, and `executionDeadline`.
+
+### `startExecution`
+
+One-time atomic marker recorded before any external model call. A repeat with
+the same claim token/epoch returns the existing `executionStartedAt`. After
+this marker there is no automatic retry: expiry leads to `unknown`/reconcile,
+never back to accepted by timer.
+
+### `getRecoveryState`
+
+Returns task status, recovery classification, attempt, claim epoch, lease/claim
+expiry, `executionStartedAt`, `executionDeadline`, and payload presence.
+
+### `retirePayload`
+
+Deletes the stored payload only after a terminal status and the payload
+retention window. Hash, inbound record, and tombstone remain.
 
 ### `commitResult`
 
@@ -45,7 +88,7 @@ return the same stored object as a cached success.
 
 Success data:
 
-- `status`: one of `processing`, `claimed`, `completed`, `failed`, `unknown`
+- `status`: one of `accepted`, `processing`, `claimed`, `completed`, `failed`, `unknown`
 - `responseData`: object or `null`
 
 ## Errors and timeout
@@ -61,3 +104,10 @@ per-call `timeoutMs` option may change that, capped at 30 seconds. A timeout is
 still have applied the operation. The client never retries automatically;
 callers must reconcile or use the operation's idempotency rules before trying
 again.
+
+
+## Worker allowlist
+
+The Telegram Worker fail-closes unless `TELEGRAM_ALLOWED_USER_IDS` contains a
+comma-separated allowlist. `message.from.id` is checked after the webhook
+secret and structure checks, before any Coordinator call.

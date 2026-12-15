@@ -11,6 +11,7 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
     TELEGRAM_BOT_TOKEN: botToken,
     INTERNAL_SECRET: "test_secret",
     RECONCILE_SECRET: "test_reconcile_secret",
+    TELEGRAM_ALLOWED_USER_IDS: "123456",
   };
 
   const validHeaders = {
@@ -61,6 +62,7 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
           update_id: updateId,
           message: {
             message_id: 1,
+            from: { id: chatId },
             text: userText,
             chat: { id: chatId, type: "private" },
           },

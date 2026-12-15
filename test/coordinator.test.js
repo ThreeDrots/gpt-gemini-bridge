@@ -14,7 +14,7 @@ describe("ThreeDrotsCoordinator V21 Lifecycle", () => {
     const stub = env.THREE_DROTS_COORDINATOR.get(id);
 
     await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec(`DROP TABLE IF EXISTS schema_meta; DROP TABLE IF EXISTS project_notes; DROP TABLE IF EXISTS chat_history; DROP TABLE IF EXISTS confirmations; DROP TABLE IF EXISTS update_dedup; DROP TABLE IF EXISTS idempotency_keys; DROP TABLE IF EXISTS coordinator_leases; DROP TABLE IF EXISTS idempotency_tombstones; DROP TABLE IF EXISTS migration_audit; DROP TABLE IF EXISTS dedup_tombstone_intervals;`);
+      state.storage.sql.exec(`DROP TABLE IF EXISTS schema_meta; DROP TABLE IF EXISTS project_notes; DROP TABLE IF EXISTS chat_history; DROP TABLE IF EXISTS confirmations; DROP TABLE IF EXISTS update_dedup; DROP TABLE IF EXISTS idempotency_keys; DROP TABLE IF EXISTS coordinator_leases; DROP TABLE IF EXISTS idempotency_tombstones; DROP TABLE IF EXISTS migration_audit; DROP TABLE IF EXISTS dedup_tombstone_intervals; DROP TABLE IF EXISTS inbound_updates; DROP TABLE IF EXISTS task_payloads;`);
 
       state.storage.sql.exec(`CREATE TABLE schema_meta (version INTEGER PRIMARY KEY, applied_at INTEGER);`);
       state.storage.sql.exec(`INSERT INTO schema_meta (version, applied_at) VALUES (1, ?)`, Date.now());
@@ -35,13 +35,13 @@ describe("ThreeDrotsCoordinator V21 Lifecycle", () => {
       state.storage.transactionSync(() => runMigrations(state.storage.sql, MIGRATIONS));
 
       const version = state.storage.sql.exec(`SELECT MAX(version) as v FROM schema_meta`).one().v;
-      expect(version).toBe(7);
+      expect(version).toBe(8);
 
       const idem1 = state.storage.sql.exec(`SELECT status, scope FROM idempotency_keys WHERE requestHash = 'h1'`).one();
       expect(idem1.status).toBe('failed');
       expect(idem1.scope).toContain('legacy_s_');
 
-      const dedup = state.storage.sql.exec(`SELECT status, outcome FROM update_dedup WHERE botScope = 'b1'`).one();
+      const dedup = state.storage.sql.exec(`SELECT status, outcome FROM inbound_updates WHERE botScope = 'b1'`).one();
       expect(dedup.status).toBe('unknown');
       expect(dedup.outcome).toBe('pending');
     });

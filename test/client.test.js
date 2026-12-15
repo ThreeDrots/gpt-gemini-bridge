@@ -51,7 +51,7 @@ describe("Coordinator client contract", () => {
   it("rejects claimExecution success with the wrong status or missing claimToken", async () => {
     const wrongStatus = envWith(async () => jsonResponse({
       ok: true,
-      data: { status: "processing", claimToken: "claim", claimExpiresAt: 123456 },
+      data: { status: "processing", claimToken: "claim", claimExpiresAt: 123456, claimRequestId: "r1", claimEpoch: 1, executionDeadline: 999999 },
     }));
     await expect(claimExecution(wrongStatus, {})).rejects.toMatchObject({
       code: "INVALID_COORDINATOR_RESPONSE",
@@ -60,7 +60,7 @@ describe("Coordinator client contract", () => {
 
     const missingToken = envWith(async () => jsonResponse({
       ok: true,
-      data: { status: "claimed", claimExpiresAt: 123456 },
+      data: { status: "claimed", claimExpiresAt: 123456, claimRequestId: "r1", claimEpoch: 1, executionDeadline: 999999 },
     }));
     await expect(claimExecution(missingToken, {})).rejects.toMatchObject({
       code: "INVALID_COORDINATOR_RESPONSE",

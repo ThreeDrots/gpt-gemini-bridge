@@ -22,7 +22,7 @@ async function fixture(name, workerId = "worker-1") {
   const claimData = (await claimed.json()).data;
   return { stub, base, createData, claimData, commit: (overrides = {}) => ({
     ...base, responseData: { result: "ok" }, leaseToken: createData.leaseToken, attempt: createData.attempt,
-    claimToken: claimData.claimToken, workerId, ...overrides,
+    claimToken: claimData.claimToken, claimEpoch: claimData.claimEpoch, workerId, ...overrides,
   }) };
 }
 
@@ -82,7 +82,7 @@ describe("Three Drots V21 P0", () => {
   it("returns cached success only for an exact terminal commit repeat", async () => {
     const f = await fixture("terminal-repeat");
     await runInDurableObject(f.stub, (_instance, state) => state.storage.sql.exec(
-      `INSERT INTO update_dedup (botScope,updateId,chatId,status,outcome,leaseToken,attempt,leaseExpiresAt,updatedAt) VALUES ('bot',7,'1','processing','pending','dedup-token',1,?,?)`,
+      `INSERT INTO inbound_updates (botScope,updateId,chatId,status,outcome,leaseToken,attempt,leaseExpiresAt,updatedAt) VALUES ('bot',7,'1','processing','pending','dedup-token',1,?,?)`,
       Date.now() + 60000, Date.now(),
     ));
     const first = await f.stub.fetch("https://do/commitResult", { method: "POST", headers: INTERNAL, body: json(f.commit({ historyRecord: { chatId: "1", model: "gpt", role: "assistant", content: "ok" }, botScope: "bot", updateId: 7 })) });
@@ -220,7 +220,7 @@ describe("Three Drots V21 P0", () => {
     const migrationNow = 1800000004000;
     await runInDurableObject(stub, (_instance, state) => {
       const sql = state.storage.sql;
-      sql.exec(`DROP TABLE IF EXISTS idempotency_tombstones; DROP TABLE IF EXISTS migration_audit; DROP TABLE IF EXISTS dedup_tombstone_intervals; DROP TABLE IF EXISTS schema_meta; DROP TABLE IF EXISTS project_notes; DROP TABLE IF EXISTS chat_history; DROP TABLE IF EXISTS confirmations; DROP TABLE IF EXISTS update_dedup; DROP TABLE IF EXISTS idempotency_keys; DROP TABLE IF EXISTS coordinator_leases;`);
+      sql.exec(`DROP TABLE IF EXISTS idempotency_tombstones; DROP TABLE IF EXISTS migration_audit; DROP TABLE IF EXISTS dedup_tombstone_intervals; DROP TABLE IF EXISTS schema_meta; DROP TABLE IF EXISTS project_notes; DROP TABLE IF EXISTS chat_history; DROP TABLE IF EXISTS confirmations; DROP TABLE IF EXISTS update_dedup; DROP TABLE IF EXISTS idempotency_keys; DROP TABLE IF EXISTS coordinator_leases; DROP TABLE IF EXISTS inbound_updates; DROP TABLE IF EXISTS task_payloads;`);
       runMigrations(sql, MIGRATIONS.slice(0, 3), migrationNow - 10000);
       for (const [i, status] of ["processing", "claimed", "completed", "failed", "unknown"].entries()) {
         sql.exec(`INSERT INTO idempotency_keys (scope,operation,key,taskId,requestHash,status,expiresAt,createdAt,attempt) VALUES ('s','o',?,?,? ,?, ?, ?, 1)`, `k${i}`, `t${i}`, `h${i}`, status, migrationNow + 100000, migrationNow - 999999);
@@ -228,7 +228,7 @@ describe("Three Drots V21 P0", () => {
       sql.exec(`INSERT INTO coordinator_leases (taskId,workerId,leaseToken,attempt,leaseExpiresAt) VALUES ('t4','w','l',1,?)`, migrationNow + 50000);
       runMigrations(sql, MIGRATIONS, migrationNow);
       const version = sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v;
-      expect(version).toBe(7);
+      expect(version).toBe(8);
       const statuses = sql.exec(`SELECT status FROM idempotency_keys ORDER BY key`).toArray().map((x) => x.status);
       expect(statuses).toEqual(["processing", "claimed", "completed", "failed", "unknown"]);
       const unknown = sql.exec(`SELECT unknownSince, unknownExpiresAt FROM idempotency_keys WHERE key='k4'`).one();
@@ -316,10 +316,10 @@ describe("Three Drots V21 P0", () => {
     const f = await fixture("commit-side-effect-rollback");
     await runInDurableObject(f.stub, (_instance, state) => {
       state.storage.sql.exec(
-        `INSERT INTO update_dedup (botScope,updateId,chatId,status,outcome,leaseToken,attempt,leaseExpiresAt,updatedAt) VALUES ('rollback-bot',88,'1','processing','pending','dedup-token',1,?,?)`,
+        `INSERT INTO inbound_updates (botScope,updateId,chatId,status,outcome,leaseToken,attempt,leaseExpiresAt,updatedAt) VALUES ('rollback-bot',88,'1','processing','pending','dedup-token',1,?,?)`,
         Date.now() + 60000, Date.now(),
       );
-      state.storage.sql.exec(`CREATE TRIGGER force_dedup_failure BEFORE UPDATE ON update_dedup BEGIN SELECT RAISE(ABORT, 'forced dedup failure'); END`);
+      state.storage.sql.exec(`CREATE TRIGGER force_dedup_failure BEFORE UPDATE ON inbound_updates BEGIN SELECT RAISE(ABORT, 'forced dedup failure'); END`);
     });
     const res = await f.stub.fetch("https://do/commitResult", {
       method: "POST", headers: INTERNAL,
@@ -331,7 +331,7 @@ describe("Three Drots V21 P0", () => {
     expect(row.status).toBe("claimed");
     await runInDurableObject(f.stub, (_instance, state) => {
       expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM chat_history`).one().n).toBe(0);
-      expect(state.storage.sql.exec(`SELECT status FROM update_dedup WHERE botScope='rollback-bot' AND updateId=88`).one().status).toBe("processing");
+      expect(state.storage.sql.exec(`SELECT status FROM inbound_updates WHERE botScope='rollback-bot' AND updateId=88`).one().status).toBe("processing");
       expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM coordinator_leases WHERE taskId=?`, f.base.taskId).one().n).toBe(1);
     });
   });
