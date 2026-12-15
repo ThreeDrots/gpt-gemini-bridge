@@ -1,9 +1,12 @@
-// Generic OpenAI-compatible chat adapter for cheap workers.
+// Chat adapter for cheap workers.
 //
-// One adapter serves Qwen (Alibaba Model Studio compatible mode), DeepSeek,
-// Mistral, GPT-6 Luna (OpenAI), Gemini (Google OpenAI-compatible endpoint)
-// and optionally Muse Spark (Meta Model API). Provider differences are
-// configuration (base URL + model + key secret), not code branches.
+// Most workers use the OpenAI-compatible format: Qwen (Alibaba Model Studio
+// compatible mode), DeepSeek, Mistral, GPT-6 Luna (OpenAI), Gemini (Google
+// OpenAI-compatible endpoint) and optionally Muse Spark (Meta Model API).
+// Haiku uses Anthropic's native Messages API instead: Anthropic's
+// OpenAI-compatible layer is documented as primarily for testing/comparison,
+// not a long-term production solution. The format branch is explicit per
+// worker definition (apiFormat), everything else stays configuration.
 //
 // Paid-call safety: this adapter never retries. A network error, timeout,
 // invalid JSON or 5xx is outcome "unknown" — the provider may have processed
@@ -63,12 +66,19 @@ export function resolveModelMaxTokens(env = {}) {
 }
 
 export const GEMINI_DAILY_LIMIT_DEFAULT = 20;
+// Hard maximum set by Кэп: config may lower the limit (e.g. 1 for a live
+// exhaustion test) but never raise it above 20.
+export const GEMINI_DAILY_LIMIT_MAX = 20;
 export function resolveGeminiDailyLimit(env = {}) {
   if (env.GEMINI_DAILY_LIMIT === undefined || env.GEMINI_DAILY_LIMIT === "") return GEMINI_DAILY_LIMIT_DEFAULT;
   const raw = Number(env.GEMINI_DAILY_LIMIT);
   if (!Number.isFinite(raw) || raw < 0) return GEMINI_DAILY_LIMIT_DEFAULT;
-  return Math.min(Math.floor(raw), 100000);
+  return Math.min(Math.floor(raw), GEMINI_DAILY_LIMIT_MAX);
 }
+
+// Time budget inside the immutable execution deadline: reserve this much
+// for commitResult so already-paid answers are saved, not lost to expiry.
+export const EXECUTION_COMMIT_RESERVE_MS = 15000;
 
 export function resolveReplyMaxChars(env = {}) {
   const raw = Number(env.MODEL_MAX_REPLY_CHARS);
@@ -76,7 +86,16 @@ export function resolveReplyMaxChars(env = {}) {
   return Math.min(Math.floor(raw), REPLY_MAX_CHARS_CAP);
 }
 
-function extractContent(data) {
+function extractContent(data, worker) {
+  if (worker?.apiFormat === "anthropic") {
+    // Native Messages API: content is an array of typed blocks.
+    if (!Array.isArray(data?.content)) return null;
+    const parts = data.content
+      .filter((part) => part?.type === "text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .filter(Boolean);
+    return parts.length ? parts.join("\n") : null;
+  }
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -109,20 +128,46 @@ export async function callChatModel(worker, messages, {
       workerId: worker?.id || null,
     });
   }
+  const anthropic = worker.apiFormat === "anthropic";
+  // Gemini 3.8 Flash ignores sampling parameters today and Google says
+  // future generations will reject them with HTTP 400, so temperature is
+  // omitted for Gemini only; other workers keep the low-variance setting.
+  const sampling = worker.id === "gemini" ? {} : { temperature: 0.2 };
+  const request = anthropic
+    ? {
+        url: `${worker.baseUrl}/messages`,
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": worker.apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: {
+          model: worker.model,
+          max_tokens: maxTokens,
+          ...sampling,
+          system: messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n"),
+          messages: messages.filter((m) => m.role !== "system"),
+        },
+      }
+    : {
+        url: `${worker.baseUrl}/chat/completions`,
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${worker.apiKey}`,
+        },
+        body: {
+          model: worker.model,
+          messages,
+          ...sampling,
+          max_tokens: maxTokens,
+        },
+      };
   let response;
   try {
-    response = await fetchImpl(`${worker.baseUrl}/chat/completions`, {
+    response = await fetchImpl(request.url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${worker.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: worker.model,
-        messages,
-        temperature: 0.2,
-        max_tokens: maxTokens,
-      }),
+      headers: request.headers,
+      body: JSON.stringify(request.body),
       signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
         ? AbortSignal.timeout(timeoutMs)
         : undefined,
@@ -167,7 +212,7 @@ export async function callChatModel(worker, messages, {
     });
   }
 
-  const content = extractContent(data);
+  const content = extractContent(data, worker);
   if (typeof content !== "string" || content.trim() === "") {
     throw new ModelProviderError("Model provider returned no content", {
       code: "MODEL_EMPTY_RESPONSE_UNKNOWN", category: "provider", outcome: "unknown",
@@ -208,7 +253,7 @@ function unavailableNote(ids) {
 // Provider/config failures become a committed user-visible result instead of
 // a stuck claimed task: execution already started, and ambiguous paid calls
 // must not be auto-retried by webhook/alarm machinery.
-export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null } = {}) {
+export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null, deadlineAt = null, nowFn = Date.now } = {}) {
   const taskText = typeof payload?.normalizedText === "string" ? payload.normalizedText.trim() : "";
   const requestedIds = Array.isArray(payload?.participants) ? payload.participants : null;
   const unavailableIds = (requestedIds || []).filter((id) => !WORKER_IDS.includes(id));
@@ -241,6 +286,20 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
   const failures = [];
 
   for (const worker of workers) {
+    // Deadline budget: never start a call that cannot finish and commit
+    // before the immutable execution deadline. Remaining workers are
+    // skipped with a visible note; partial results already paid for are
+    // preserved in the committed reply instead of being lost.
+    let callTimeoutMs = resolveModelTimeoutMs(env);
+    if (Number.isFinite(deadlineAt)) {
+      const remainingMs = deadlineAt - nowFn() - EXECUTION_COMMIT_RESERVE_MS;
+      if (remainingMs < 1000) {
+        failures.push({ workerId: worker.id, code: "EXECUTION_TIME_BUDGET_EXHAUSTED", outcome: "definite_failure" });
+        sections.push(`${worker.displayName}: пропущен, бюджет времени задачи исчерпан; уже полученные ответы сохранены.`);
+        continue;
+      }
+      callTimeoutMs = Math.min(callTimeoutMs, remainingMs);
+    }
     const userParts = [];
     if (journalContextText) userParts.push(`Журнал банды (кратко):\n${journalContextText}`);
     if (previous.length) {
@@ -268,7 +327,7 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
       const result = await callChatModel(worker, [
         { role: "system", content: systemPrompt(worker, participantsLabel) },
         { role: "user", content: userParts.join("\n\n") },
-      ], { env, fetchImpl });
+      ], { env, fetchImpl, timeoutMs: callTimeoutMs });
       previous.push({ label: worker.displayName, text: result.text });
       sections.push(workers.length > 1 || notes.length ? `${worker.displayName}:\n${result.text}` : result.text);
     } catch (error) {

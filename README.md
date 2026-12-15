@@ -15,7 +15,8 @@ Telegram-штаб банды на Cloudflare Worker + Durable Object Coordinator
 |---|---|---|---|
 | Gemini (брат дяди Гены) | Google AI Studio, OpenAI-compatible endpoint, free tier | `GEMINI_API_KEY` | `gemini-3.8-flash` |
 | Qwen (воркер) | Alibaba Model Studio, compatible mode | `QWEN_API_KEY` | `qwen3.7-flash` |
-| DeepSeek (брат Вовы) | DeepSeek API | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| Haiku (воркер) | Anthropic API, нативный Messages API | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` |
+| DeepSeek (брат Вовы) | DeepSeek API | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | Mistral (воркер) | Mistral API | `MISTRAL_API_KEY` | `mistral-small-latest` |
 | Luna (брат Скайнета) | OpenAI API | `OPENAI_API_KEY` | `gpt-6-luna` |
 | Muse Spark (бездомная сестра) | Meta Model API, **опционально, не default** | `META_MODEL_API_KEY` + `META_MODEL_ENABLED=true` | `muse-spark-1.3` |
@@ -26,14 +27,19 @@ Base URL и модель каждого воркера настраиваютс�
 воркер — честная ошибка в ответе, а не placeholder и не тихая подмена.
 
 Приоритет по умолчанию: **Гена/Gemini первый**, пока жив дневной
-бесплатный лимит, затем дешёвые платные Qwen → DeepSeek → Mistral → Luna.
+бесплатный лимит, затем дешёвые платные Qwen → Haiku → DeepSeek → Mistral → Luna.
+Haiku ходит в нативный Anthropic Messages API (`/v1/messages`):
+OpenAI-compatible слой Anthropic сам описывает как тестовый, не production.
+Для Gemini `temperature` в запрос не кладётся: модель его игнорирует, а
+следующие поколения Google будут отвечать на него HTTP 400.
 Явный выбор участников пользователем приоритет перебивает полностью,
 порядок пользователя сохраняется.
 
 ### Лимит Гены
 
-`GEMINI_DAILY_LIMIT` (по умолчанию **20**) — жёсткий дневной лимит в нашем
-коде. Резерв запроса пишется в Coordinator SQLite (`model_quota_usage`)
+`GEMINI_DAILY_LIMIT` (по умолчанию **20**, максимум **20**: конфиг выше 20
+лимит не поднимает, ниже — можно, например 1 для живого теста) — жёсткий
+дневной лимит в нашем коде. Резерв запроса пишется в Coordinator SQLite (`model_quota_usage`)
 **до** вызова провайдера и переживает рестарты; дата квоты — по
 America/Los_Angeles (сброс free tier в полночь Pacific). Резерв считается
 потраченным даже при ошибке провайдера: консервативно, чтобы не превысить
@@ -47,14 +53,21 @@ America/Los_Angeles (сброс free tier в полночь Pacific). Резер
 - обычное сообщение — все подключённые воркеры в порядке приоритета;
 - `/all задача` — все подключённые;
 - `/only qwen задача`, `/only qwen,deepseek задача`;
-- `/qwen`, `/deepseek`, `/mistral`, `/gemini`, `/luna`, `/vova`, `/skynet`, `/gpt` + задача;
+- `/qwen`, `/haiku`, `/claude`, `/deepseek`, `/mistral`, `/gemini`, `/luna`, `/vova`, `/skynet`, `/gpt` + задача;
 - `работают Аня и Скайнет: задача`, `работает Вова посчитай`;
-- `/closed задача` или `закрытая задача: ...` — закрытая задача:
-  результат не попадает в общий журнал. Комбинируется: `/closed /only qwen ...`.
+- `/closed задача` или `закрытая задача: ...` — закрытая задача: полная
+  изоляция, общий журнал не читает и в него не пишет.
+  Комбинируется: `/closed /only qwen ...`.
+- Опечатка/неизвестный участник в явном выборе (`/only qwen,deepseekk`,
+  `/deepseekk`, «работают бомжи: ...») — явная ошибка, никого не запускаем;
+  молчаливого расширения до всех воркеров нет.
 
 Воркеры работают последовательно: каждый следующий видит краткий журнал
-и ограниченные ответы предыдущих, поэтому это обсуждение, а не изолированные
-ответы. Платные вызовы автоматически не повторяются: сетевой/5xx исход
+(кроме закрытых задач) и ограниченные ответы предыдущих, поэтому это
+обсуждение, а не изолированные ответы. Execution deadline масштабируется
+от числа участников (60с накладных + на воркера таймаут модели + 15с,
+минимум 5 минут); внутри дедлайна бюджет времени с резервом 15с на коммит
+пропускает оставшихся воркеров с пометкой, сохраняя уже оплаченные ответы. Платные вызовы автоматически не повторяются: сетевой/5xx исход
 неясен (мог быть оплачен), ошибка записывается в результат.
 
 ### Журнал банды
@@ -65,7 +78,7 @@ America/Los_Angeles (сброс free tier в полночь Pacific). Резер
 контекст: по умолчанию ≤12 записей и ≤6000 символов
 (`JOURNAL_CONTEXT_MAX_ENTRIES`, `JOURNAL_CONTEXT_MAX_CHARS`), новейшие
 записи, старая история целиком не таскается. Закрытые задачи в журнал
-не пишут, но открытый журнал читать могут.
+не пишут и открытый журнал не читают (полная изоляция).
 
 Длинные ответы (до 32768 символов, `MODEL_MAX_REPLY_CHARS`) хранятся в
 outbox целиком и при доставке режутся на Telegram-чанки ≤4096.
@@ -85,7 +98,7 @@ Cloudflare (`wrangler secret put <NAME>`), никогда в чат и не в g
 
 1. Создать Telegram-бота у @BotFather, получить токен.
 2. Завести аккаунты/ключи провайдеров: Google AI Studio (Gemini free),
-   Alibaba Model Studio (Qwen), при желании DeepSeek/Mistral/OpenAI;
+   Alibaba Model Studio (Qwen), Anthropic (Haiku), при желании DeepSeek/Mistral/OpenAI;
    Meta Model API только если включаем сестру.
 3. Положить секреты в Cloudflare, проверить `TELEGRAM_ALLOWED_USER_IDS`.
 4. `wrangler deploy`, поставить webhook на `/webhook` с secret token.

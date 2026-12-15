@@ -33,12 +33,13 @@ export async function prepareExecution(prepare) {
   return prepare();
 }
 
-export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null } = {}) {
+export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null, deadlineAt = null } = {}) {
+  if (payload.modelRoute === "routing_error") return payload.normalizedText;
   if (payload.operation === "telegram_start" || payload.modelRoute === "system" ||
       payload.modelRoute === "placeholder" || !payload.normalizedText) {
     return placeholderReply(payload);
   }
-  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota });
+  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota, deadlineAt });
   return result.reply;
 }
 
@@ -73,7 +74,7 @@ export async function runPreparedExecution({
   }
 
   try {
-    const reply = await execute(payload);
+    const reply = await execute(payload, prepared);
     if (heartbeatInFlight) await heartbeatInFlight;
     if (heartbeatError) throw heartbeatError;
     const result = await finalizeExecution(finalize, prepared, reply);

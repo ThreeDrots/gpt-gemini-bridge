@@ -20,6 +20,22 @@ export const WORKER_DEFINITIONS = [
     aliases: ["qwen", "квен", "куэн", "квэн"],
   },
   {
+    id: "haiku",
+    displayName: "Haiku (воркер)",
+    role: "аккуратный второй взгляд и аудит, дешёвый Claude-класс",
+    apiKeyEnv: "ANTHROPIC_API_KEY",
+    baseUrlEnv: "ANTHROPIC_BASE_URL",
+    modelEnv: "ANTHROPIC_MODEL",
+    // Native Anthropic Messages API. Anthropic also offers an
+    // OpenAI-compatible layer, but documents it as primarily for testing
+    // and comparison, not a long-term production solution, so Haiku uses
+    // the native /v1/messages format in model-adapter.js.
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    defaultModel: "claude-haiku-5-5",
+    aliases: ["haiku", "claude", "хайку", "клод"],
+    apiFormat: "anthropic",
+  },
+  {
     id: "deepseek",
     displayName: "DeepSeek (брат Вовы)",
     role: "память, реестр, спокойный второй взгляд",
@@ -27,7 +43,7 @@ export const WORKER_DEFINITIONS = [
     baseUrlEnv: "DEEPSEEK_BASE_URL",
     modelEnv: "DEEPSEEK_MODEL",
     defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-chat",
+    defaultModel: "deepseek-flash",
     aliases: ["deepseek", "дипсик", "вова", "vova"],
   },
   {
@@ -168,7 +184,7 @@ export function configuredWorkerIds(env = {}) {
 // Default priority: Gena/Gemini first while the free daily limit remains,
 // then cheap paid workers. Explicit participant selection overrides this
 // order entirely (user order is preserved in resolveWorkers).
-export const DEFAULT_WORKER_PRIORITY = ["gemini", "qwen", "deepseek", "mistral", "luna", "spark"];
+export const DEFAULT_WORKER_PRIORITY = ["gemini", "qwen", "haiku", "deepseek", "mistral", "luna", "spark"];
 
 export function defaultWorkerIds(env = {}) {
   const configured = new Set(configuredWorkerIds(env));
@@ -187,7 +203,12 @@ export function resolveWorkers(env = {}, requestedIds = null) {
   const missing = [];
   const workers = [];
   for (const id of ids) {
-    if (!WORKER_IDS.includes(id)) continue; // unavailable participants handled by caller
+    if (!WORKER_IDS.includes(id)) {
+      // Unavailable participants (Аня) are filtered by the caller; anything
+      // else here is an unknown id and must fail closed, never widen scope.
+      if (!UNAVAILABLE_PARTICIPANTS.some((p) => p.id === id)) missing.push(id);
+      continue;
+    }
     const worker = byId.get(id);
     if (!worker || worker.configError) missing.push(id);
     else workers.push(worker);
@@ -229,7 +250,7 @@ function parseNameList(segment) {
 //   /all <task>                     all configured workers
 //   /only qwen <task>               one worker (comma list allowed)
 //   /only qwen,deepseek <task>
-//   /qwen <task>  /deepseek /mistral /luna /vova /skynet /gpt
+//   /qwen <task>  /haiku /claude /deepseek /mistral /luna /vova /skynet /gpt
 //   работают Аня и Скайнет: <task>  natural phrase (Аня reported unavailable)
 //   работает qwen <task>
 //   участники: qwen, deepseek <task>
@@ -243,6 +264,7 @@ export function parseRouting(rawText) {
   let visibility = "open";
   let participantIds = null;
   let explicit = false;
+  let routingError = null;
 
   const closedMatch = text.match(/^\/(?:closed|private)(?:@\w+)?(?:\s+|$)/i)
     || text.match(/^закрытая\s+задача\s*[:—-]\s*/i);
@@ -256,8 +278,19 @@ export function parseRouting(rawText) {
     participantIds,
     visibility,
     explicit,
+    routingError,
     unavailableIds: (participantIds || []).filter((id) => !WORKER_IDS.includes(id)),
   });
+  // Explicit selection with an unknown name is an error, never a silent
+  // widening to all configured workers (that would burn paid calls).
+  const unknownError = (unknown) => {
+    explicit = true;
+    participantIds = [];
+    routingError = `Неизвестный участник: ${unknown.join(", ")}. Никого не запускаю. ` +
+      "Известные: qwen, haiku (Claude), deepseek (Вова), mistral, gemini (Гена), luna (Скайнет), spark (сестра), Аня (недоступна). " +
+      "Пример: /only qwen задача";
+    return finish(text);
+  };
 
   let match = text.match(/^\/all(?:@\w+)?(?:\s+|$)/i);
   if (match) {
@@ -274,7 +307,7 @@ export function parseRouting(rawText) {
       participantIds = ids;
       return finish(text.slice(match[0].length));
     }
-    return finish(text);
+    return unknownError(unknown.length ? unknown : [match[1]]);
   }
 
   match = text.match(/^\/([a-zа-яё]+)(?:@\w+)?(?:\s+|$)/i);
@@ -285,6 +318,9 @@ export function parseRouting(rawText) {
       participantIds = [id];
       return finish(text.slice(match[0].length));
     }
+    // Unknown slash command (incl. typos like /deepseekk): explicit error,
+    // not a default run of every configured worker.
+    return unknownError([`/${match[1].toLowerCase()}`]);
   }
 
   // Natural phrase with a colon: «работают Аня и Скайнет: задача».
@@ -296,7 +332,7 @@ export function parseRouting(rawText) {
       participantIds = ids;
       return finish(text.slice(match[0].length));
     }
-    return finish(text);
+    return unknownError(unknown.length ? unknown : [match[1].trim()]);
   }
 
   // Natural phrase without colon: consume only known names/connectors.
@@ -321,6 +357,7 @@ export function parseRouting(rawText) {
       const taskText = tokens.slice(consumed).join(" ").replace(/^[:—-]\s*/, "");
       return finish(taskText);
     }
+    if (tokens.length && tokens[0]) return unknownError([normalizeNameToken(tokens[0])]);
   }
 
   return finish(text);

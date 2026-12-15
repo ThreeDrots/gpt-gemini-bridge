@@ -3,12 +3,27 @@ import { MIGRATIONS, UNKNOWN_RETENTION_MS } from "./migrations.js";
 import { placeholderReply, runPreparedExecution } from "./executor.js";
 import { sendTelegramMessage } from "./telegram.js";
 import { boundJournalContext, boundText, resolveJournalContextLimits, summarizeJournalEntry } from "./journal.js";
-import { runWorkers } from "./model-adapter.js";
-import { PARTICIPANT_IDS } from "./workers.js";
+import { runWorkers, resolveModelTimeoutMs, GEMINI_DAILY_LIMIT_MAX } from "./model-adapter.js";
+import { PARTICIPANT_IDS, WORKER_IDS } from "./workers.js";
 
 const LEASE_MS = 60000;
 const CLAIM_MS = 60000;
 const EXECUTION_DEADLINE_MS = 5 * 60 * 1000;
+const EXECUTION_OVERHEAD_MS = 60 * 1000;
+const EXECUTION_PER_WORKER_OVERHEAD_MS = 15 * 1000;
+
+// Sequential workers each get their full model timeout plus overhead, on
+// top of a fixed accept/claim/commit allowance. The old flat 5 minutes
+// could expire mid-run with up to 6 participants, losing paid answers.
+// Minimum stays 5 minutes so single/legacy tasks keep prior semantics.
+export function executionDeadlineMsForParticipants(participants, env = {}) {
+  const runnable = Array.isArray(participants)
+    ? participants.filter((id) => WORKER_IDS.includes(id)).length
+    : 0;
+  if (!runnable) return EXECUTION_DEADLINE_MS;
+  const perWorker = resolveModelTimeoutMs(env) + EXECUTION_PER_WORKER_OVERHEAD_MS;
+  return Math.max(EXECUTION_DEADLINE_MS, EXECUTION_OVERHEAD_MS + runnable * perWorker);
+}
 const PAYLOAD_INITIAL_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const PAYLOAD_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000;
 const ALARM_EXECUTOR_ID = "alarm-executor-v1";
@@ -186,7 +201,7 @@ function validateAcceptPayload(payload) {
   if (typeof payload.chatId !== "string" || payload.chatId.trim() === "" || payload.chatId.length > 64) return "Invalid chatId";
   if (!Number.isInteger(payload.updateId) || payload.updateId <= 0) return "Invalid updateId";
   if (typeof payload.normalizedText !== "string" || payload.normalizedText.length > 3800) return "Invalid normalizedText";
-  if (typeof payload.modelRoute !== "string" || !/^(system|placeholder|all|none|[a-z]+(,[a-z]+)*)$/.test(payload.modelRoute)) return "Invalid modelRoute";
+  if (typeof payload.modelRoute !== "string" || !/^(system|placeholder|routing_error|all|none|[a-z]+(,[a-z]+)*)$/.test(payload.modelRoute)) return "Invalid modelRoute";
   if (payload.participants !== undefined && payload.participants !== null &&
       (!Array.isArray(payload.participants) || payload.participants.length > 8 ||
        payload.participants.some((id) => !PARTICIPANT_IDS.includes(id)) ||
@@ -649,7 +664,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
         const leaseToken = crypto.randomUUID();
         const attempt = 1;
         const leaseExpiresAt = now + LEASE_MS;
-        const executionDeadline = now + EXECUTION_DEADLINE_MS;
+        const executionDeadline = now + executionDeadlineMsForParticipants(participants, this.env);
         const payloadExpiresAt = now + PAYLOAD_INITIAL_RETENTION_MS;
 
         const leaseInsert = this.ctx.storage.sql.exec(
@@ -1113,7 +1128,12 @@ export class ThreeDrotsCoordinator extends DurableObject {
   }
 
 
-  reserveModelQuotaTransition({ provider, limit, now = Date.now() }) {
+  reserveModelQuotaTransition({ provider, limit: requestedLimit, now = Date.now() }) {
+    // Defense in depth: Gemini limit is hard-capped at 20 even if a caller
+    // passes a larger value.
+    const limit = provider === "gemini"
+      ? Math.min(requestedLimit, GEMINI_DAILY_LIMIT_MAX)
+      : requestedLimit;
     // Gemini free-tier daily quota resets at midnight Pacific time.
     const quotaDate = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
@@ -1637,14 +1657,19 @@ export class ThreeDrotsCoordinator extends DurableObject {
             }
             return prepared;
           },
-          execute: async (taskPayload) => {
+          execute: async (taskPayload, prepared) => {
+            if (taskPayload.modelRoute === "routing_error") return taskPayload.normalizedText;
             if (taskPayload.operation === "telegram_start" || taskPayload.modelRoute === "system" ||
                 taskPayload.modelRoute === "placeholder" || !taskPayload.normalizedText) {
               return placeholderReply(taskPayload);
             }
-            const journal = this.journalContext(taskPayload.chatId);
+            // Closed tasks are fully isolated: no journal read or write.
+            const journalContextText = taskPayload.visibility === "closed"
+              ? ""
+              : this.journalContext(taskPayload.chatId).contextText;
             const result = await runWorkers({
-              env: this.env, payload: taskPayload, journalContextText: journal.contextText,
+              env: this.env, payload: taskPayload, journalContextText,
+              deadlineAt: prepared?.executionDeadline ?? row.executionDeadline ?? null,
               reserveQuota: async ({ provider, limit }) => this.reserveModelQuotaTransition({ provider, limit }),
             });
             return result.reply;
@@ -1670,7 +1695,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
               taskId: row.taskId, leaseToken: prepared.leaseToken, attempt: prepared.attempt,
               claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, workerId: ALARM_EXECUTOR_ID,
               historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: boundText(reply, 4000) },
-              journalRecord: row.visibility === "closed" || row.operation === "telegram_start" || !row.normalizedText ? null : {
+              journalRecord: row.visibility === "closed" || row.operation === "telegram_start" || row.modelRoute === "routing_error" || !row.normalizedText ? null : {
                 chatId: row.chatId,
                 participants: payload.participants || [],
                 summary: summarizeJournalEntry({

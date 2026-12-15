@@ -6,6 +6,8 @@ import { configuredWorkerIds, defaultWorkerIds, getConfiguredWorkers, parseRouti
 import { boundJournalContext, summarizeJournalEntry } from "../src/journal.js";
 import { splitTelegramText, sendTelegramMessage } from "../src/telegram.js";
 import { getJournalContext, getStatus, reserveModelQuota } from "../coordinator/client.js";
+import { MIGRATIONS } from "../src/migrations.js";
+import { runMigrations, executionDeadlineMsForParticipants } from "../src/ThreeDrotsCoordinator.js";
 
 const INTERNAL = { Authorization: "Bearer test_secret", "Content-Type": "application/json" };
 const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -16,10 +18,12 @@ const chatOk = (content) => jsonResponse({ choices: [{ message: { content } }], 
 describe("slice3 worker config and routing", () => {
   it("configures cheap workers by key presence; Spark optional and not default", () => {
     const all = {
-      QWEN_API_KEY: "k1", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
+      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
       GEMINI_API_KEY: "k4", OPENAI_API_KEY: "k5", META_MODEL_API_KEY: "k6",
     };
-    expect(configuredWorkerIds(all)).toEqual(["qwen", "deepseek", "mistral", "gemini", "luna"]);
+    expect(configuredWorkerIds(all)).toEqual(["qwen", "haiku", "deepseek", "mistral", "gemini", "luna"]);
+    expect(getConfiguredWorkers(all).find((w) => w.id === "deepseek").model).toBe("deepseek-flash");
+    expect(getConfiguredWorkers(all).find((w) => w.id === "haiku")).toMatchObject({ model: "claude-haiku-5-5", apiFormat: "anthropic" });
     expect(configuredWorkerIds({ ...all, META_MODEL_ENABLED: "true" })).toContain("spark");
     expect(getConfiguredWorkers(all).find((w) => w.id === "qwen").baseUrl).toContain("dashscope");
     expect(getConfiguredWorkers(all).find((w) => w.id === "gemini").baseUrl).toContain("generativelanguage");
@@ -27,11 +31,11 @@ describe("slice3 worker config and routing", () => {
 
   it("default priority: Gemini first, then cheap paid; explicit selection overrides", async () => {
     const all = {
-      QWEN_API_KEY: "k1", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
+      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
       GEMINI_API_KEY: "k4", OPENAI_API_KEY: "k5",
     };
-    expect(defaultWorkerIds(all)).toEqual(["gemini", "qwen", "deepseek", "mistral", "luna"]);
-    expect(resolveWorkers(all, null).map((w) => w.id)).toEqual(["gemini", "qwen", "deepseek", "mistral", "luna"]);
+    expect(defaultWorkerIds(all)).toEqual(["gemini", "qwen", "haiku", "deepseek", "mistral", "luna"]);
+    expect(resolveWorkers(all, null).map((w) => w.id)).toEqual(["gemini", "qwen", "haiku", "deepseek", "mistral", "luna"]);
     // Explicit user order wins over priority.
     expect(resolveWorkers(all, ["luna", "gemini"]).map((w) => w.id)).toEqual(["luna", "gemini"]);
     // Default run: Gemini answers first while quota remains.
@@ -61,6 +65,9 @@ describe("slice3 worker config and routing", () => {
     expect(parseRouting("/all сделай аудит")).toMatchObject({ taskText: "сделай аудит", participantIds: null, explicit: true });
     expect(parseRouting("/only qwen проверь")).toMatchObject({ taskText: "проверь", participantIds: ["qwen"] });
     expect(parseRouting("/only qwen,deepseek проверь")).toMatchObject({ participantIds: ["qwen", "deepseek"] });
+    expect(parseRouting("/haiku проверь")).toMatchObject({ taskText: "проверь", participantIds: ["haiku"] });
+    expect(parseRouting("/claude проверь")).toMatchObject({ participantIds: ["haiku"] });
+    expect(parseRouting("/only qwen,haiku проверь")).toMatchObject({ participantIds: ["qwen", "haiku"] });
     expect(parseRouting("/skynet спорь")).toMatchObject({ taskText: "спорь", participantIds: ["luna"] });
     expect(parseRouting("/gpt привет")).toMatchObject({ taskText: "привет", participantIds: ["luna"] });
     expect(parseRouting("работают Аня и Скайнет: аудит ядра"))
@@ -84,6 +91,38 @@ describe("slice3 OpenAI-compatible adapter", () => {
     expect(url).toBe("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions");
     expect(init.headers.Authorization).toBe("Bearer secret-key");
     expect(JSON.parse(init.body)).toMatchObject({ model: "qwen3.7-flash", max_tokens: 1200 });
+  });
+
+  it("Haiku uses native Anthropic Messages API, not OpenAI-compatible layer", async () => {
+    const haiku = getConfiguredWorkers({ ANTHROPIC_API_KEY: "ak" })[0];
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      content: [{ type: "text", text: "ответ haiku" }],
+      model: "claude-haiku-5-5",
+      usage: { input_tokens: 10, output_tokens: 5 },
+    }));
+    const result = await callChatModel(haiku, [
+      { role: "system", content: "система" },
+      { role: "user", content: "задача" },
+    ], { fetchImpl });
+    expect(result.text).toBe("ответ haiku");
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("https://api.anthropic.com/v1/messages");
+    expect(init.headers["x-api-key"]).toBe("ak");
+    expect(init.headers["anthropic-version"]).toBe("2023-06-01");
+    expect(init.headers.Authorization).toBeUndefined();
+    const body = JSON.parse(init.body);
+    expect(body).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 1200, system: "система" });
+    expect(body.messages).toEqual([{ role: "user", content: "задача" }]);
+  });
+
+  it("Gemini request omits temperature, other workers keep it", async () => {
+    const gemini = getConfiguredWorkers({ GEMINI_API_KEY: "gk" })[0];
+    const fetchImpl = vi.fn(async () => chatOk("ok"));
+    await callChatModel(gemini, [{ role: "user", content: "hi" }], { fetchImpl });
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).not.toHaveProperty("temperature");
+    const fetchImpl2 = vi.fn(async () => chatOk("ok"));
+    await callChatModel(qwen(), [{ role: "user", content: "hi" }], { fetchImpl: fetchImpl2 });
+    expect(JSON.parse(fetchImpl2.mock.calls[0][1].body).temperature).toBe(0.2);
   });
 
   it("classifies provider errors without retrying", async () => {
@@ -205,6 +244,7 @@ describe("slice3 coordinator journal + quota persistence", () => {
     // fresh stub through client env pointing at main is shared, so assert
     // monotonic reservation semantics rather than absolute counts.
     const first = await reserveModelQuota(testEnv, { provider: "gemini", limit: 100000 });
+    expect(first.limit).toBe(20); // hard cap, caller cannot raise above 20
     expect(first.allowed).toBe(true);
     expect(first.quotaDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     const exhausted = await reserveModelQuota(testEnv, { provider: "gemini", limit: first.used });
@@ -283,6 +323,9 @@ describe("slice3 webhook with cheap workers + journal", () => {
 
     const closed = await webhook(9303, "/closed /only qwen секретная задача");
     expect(closed.status).toBe(200);
+    // Full isolation: closed task does not read the open journal either.
+    expect(providerCalls.at(-1).body.messages[1].content).not.toContain("первая задача");
+    expect(providerCalls.at(-1).body.messages[1].content).toContain("секретная задача");
     const after = await getJournalContext(testEnv, { chatId: String(chatId) });
     expect(after.contextText).not.toContain("секретная задача");
     const status = await getStatus(testEnv, { scope: `telegram:${chatId}`, operation: "telegram_message", key: "9303" });
@@ -296,5 +339,131 @@ describe("slice3 webhook with cheap workers + journal", () => {
     expect(providerCalls).toHaveLength(0);
     expect(telegramCalls.at(-1).text).toContain("Аня: не участвует");
     expect(telegramCalls.at(-1).text).toContain("Модели не подключены");
+  });
+
+  it("typo in /only replies explicit error and calls no provider", async () => {
+    const res = await webhook(9305, "/only qwen,deepseekk проверь");
+    expect(res.status).toBe(200);
+    expect(providerCalls).toHaveLength(0);
+    expect(telegramCalls.at(-1).text).toContain("Неизвестный участник: deepseekk");
+    expect(telegramCalls.at(-1).text).toContain("Никого не запускаю");
+    const journal = await getJournalContext(testEnv, { chatId: String(chatId) });
+    expect(journal.contextText).not.toContain("deepseekk");
+  });
+});
+
+describe("slice3 audit fixes (Skynet)", () => {
+  it("unknown participant/command is explicit error, never all workers", () => {
+    for (const text of [
+      "/only qwen,deepseekk задача",
+      "/only deepseekk задача",
+      "/deepseekk задача",
+      "работают Аня и Скайнетт: задача",
+      "работают бомжи задача",
+      "/only",
+    ]) {
+      const routing = parseRouting(text);
+      expect(routing.routingError, text).toContain("Неизвестный участник");
+      expect(routing.participantIds).toEqual([]);
+    }
+    expect(parseRouting("/only qwen задача").routingError).toBeNull();
+    expect(() => resolveWorkers({ QWEN_API_KEY: "k" }, ["deepseekk"]))
+      .toThrowError(expect.objectContaining({ missing: ["deepseekk"] }));
+  });
+
+  it("Gemini daily limit hard-capped at 20, lower config still works", () => {
+    expect(resolveGeminiDailyLimit({ GEMINI_DAILY_LIMIT: "100000" })).toBe(20);
+    expect(resolveGeminiDailyLimit({ GEMINI_DAILY_LIMIT: "21" })).toBe(20);
+    expect(resolveGeminiDailyLimit({ GEMINI_DAILY_LIMIT: "1" })).toBe(1);
+    expect(resolveGeminiDailyLimit({ GEMINI_DAILY_LIMIT: "0" })).toBe(0);
+  });
+
+  it("execution deadline scales with sequential participants", () => {
+    expect(executionDeadlineMsForParticipants([], {})).toBe(300000);
+    expect(executionDeadlineMsForParticipants(["qwen"], {})).toBe(300000);
+    // 6 workers: 60s overhead + 6 * (60s timeout + 15s) = 510s > flat 300s.
+    expect(executionDeadlineMsForParticipants(
+      ["gemini", "qwen", "deepseek", "mistral", "luna", "spark"], {},
+    )).toBe(510000);
+    // Anya is not runnable and does not inflate the deadline.
+    expect(executionDeadlineMsForParticipants(["anya", "qwen"], {})).toBe(300000);
+    // Larger configured model timeout scales too: 60 + 6*(180+15) = 1230s.
+    expect(executionDeadlineMsForParticipants(
+      ["gemini", "qwen", "deepseek", "mistral", "luna", "spark"],
+      { MODEL_TIMEOUT_MS: "180000" },
+    )).toBe(1230000);
+  });
+
+  it("time budget preserves partial paid results and skips the rest", async () => {
+    let now = 1000000;
+    const fetchImpl = vi.fn(async () => { now += 60000; return chatOk("оплаченный ответ"); });
+    const result = await runWorkers({
+      env: { QWEN_API_KEY: "k1", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3" },
+      payload: { normalizedText: "задача", participants: ["qwen", "deepseek", "mistral"] },
+      fetchImpl,
+      deadlineAt: 1000000 + 75000, // only first 60s call + 15s commit reserve fits
+      nowFn: () => now,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.reply).toContain("оплаченный ответ");
+    expect(result.reply).toContain("бюджет времени задачи исчерпан");
+    expect(result.failures.map((f) => f.code)).toContain("EXECUTION_TIME_BUDGET_EXHAUSTED");
+  });
+
+  it("migrates populated V9 to V10 preserving payloads and outbox rows", async () => {
+    const stub = env.THREE_DROTS_COORDINATOR.get(
+      env.THREE_DROTS_COORDINATOR.idFromName("migration-v9-v10"),
+    );
+    await runInDurableObject(stub, (_i, state) => {
+      const sql = state.storage.sql;
+      const objects = sql.exec(
+        `SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND type IN ('trigger','table') ORDER BY type DESC, name`,
+      ).toArray();
+      for (const object of objects) sql.exec(`DROP ${object.type === "trigger" ? "TRIGGER" : "TABLE"} IF EXISTS "${object.name}"`);
+      const now = 1700000000000;
+      runMigrations(sql, MIGRATIONS.slice(0, 9), now);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+
+      sql.exec(
+        `INSERT INTO task_payloads
+           (taskId, scope, operation, key, chatId, updateId, normalizedText, modelRoute, requestHash,
+            payloadVersion, contractVersion, createdAt, payloadExpiresAt, terminalAt)
+         VALUES ('telegram_8001','telegram:123','telegram_message','8001','123',8001,'старая задача','placeholder','hash-8001',1,1,?,?,NULL)`,
+        now - 5000, now + 86400000,
+      );
+      sql.exec(
+        `INSERT INTO delivery_outbox
+           (deliveryId, scope, operation, key, taskId, botScope, updateId, chatId, text, status,
+            attemptCount, deliveryEpoch, nextAttemptAt, createdAt, updatedAt)
+         VALUES ('delivery_telegram_8001','telegram:123','telegram_message','8001','telegram_8001',
+                 'telegram',8001,'123',?,'pending',0,0,?,?,?)`,
+        "д".repeat(4000), now, now - 4000, now - 4000,
+      );
+      sql.exec(
+        `INSERT INTO idempotency_keys
+           (scope, operation, key, taskId, requestHash, status, expiresAt, createdAt, attempt, claimEpoch, executionDeadline)
+         VALUES ('telegram:123','telegram_message','8001','telegram_8001','hash-8001','result_ready',?,?,1,1,?)`,
+        now + 86400000, now - 5000, now + 300000,
+      );
+
+      runMigrations(sql, MIGRATIONS, now + 1000);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
+      const payload = sql.exec(
+        `SELECT normalizedText, participants, visibility FROM task_payloads WHERE taskId='telegram_8001'`,
+      ).one();
+      expect(payload).toMatchObject({ normalizedText: "старая задача", participants: null, visibility: "open" });
+      const outbox = sql.exec(
+        `SELECT status, length(text) AS len FROM delivery_outbox WHERE taskId='telegram_8001'`,
+      ).one();
+      expect(outbox).toMatchObject({ status: "pending", len: 4000 });
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM gang_journal`).one().n).toBe(0);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM model_quota_usage`).one().n).toBe(0);
+      // Long replies now fit the rebuilt outbox check.
+      sql.exec(`UPDATE delivery_outbox SET text=? WHERE taskId='telegram_8001'`, "д".repeat(20000));
+      expect(sql.exec(`SELECT length(text) AS len FROM delivery_outbox WHERE taskId='telegram_8001'`).one().len).toBe(20000);
+      // Rerun is idempotent.
+      runMigrations(sql, MIGRATIONS, now + 2000);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(1);
+    });
   });
 });

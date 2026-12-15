@@ -108,18 +108,23 @@ async function processMessage(message, updateId, env) {
 
   const isStart = /^\/start(?:@\w+)?(?:\s|$)/i.test(rawText);
   const routing = isStart
-    ? { taskText: "/start", participantIds: [], visibility: "open", explicit: true }
+    ? { taskText: "/start", participantIds: [], visibility: "open", explicit: true, routingError: null }
     : parseRouting(rawText);
-  const normalizedText = routing.taskText.slice(0, MAX_MESSAGE_LENGTH);
+  // Routing error (unknown participant/command): committed as an explicit
+  // error reply with no provider calls; modelRoute marks it so alarm
+  // recovery reproduces the same error instead of running workers.
+  const normalizedText = (routing.routingError || routing.taskText).slice(0, MAX_MESSAGE_LENGTH);
   const operation = isStart ? "telegram_start" : "telegram_message";
   // Default selection = all configured cheap workers at accept time. The
   // resolved list is stored in the payload, so alarm recovery runs exactly
   // the same participants instead of re-deciding after a config change.
-  const participants = isStart ? [] : (routing.participantIds === null
+  const participants = isStart || routing.routingError ? [] : (routing.participantIds === null
     ? defaultWorkerIds(env)
     : routing.participantIds);
   const visibility = routing.visibility;
-  const modelRoute = isStart ? "system" : (participants.length ? participants.join(",") : "none");
+  const modelRoute = isStart ? "system"
+    : routing.routingError ? "routing_error"
+    : (participants.length ? participants.join(",") : "none");
   const scope = `telegram:${chatId}`;
   const key = String(updateId);
   const taskId = `telegram_${updateId}`;
@@ -217,21 +222,23 @@ async function processMessage(message, updateId, env) {
         }
         return claim;
       },
-      execute: async (taskPayload) => {
+      execute: async (taskPayload, prepared) => {
         let journalContextText = "";
-        if (taskPayload.operation !== "telegram_start" && taskPayload.normalizedText) {
+        // Closed tasks are fully isolated: no journal read, no journal write.
+        if (taskPayload.operation !== "telegram_start" && taskPayload.normalizedText &&
+            taskPayload.visibility !== "closed" && taskPayload.modelRoute !== "routing_error") {
           try {
             const journal = await getJournalContext(env, { chatId });
             journalContextText = journal.contextText || "";
           } catch (error) {
             // Journal is context, not the task itself: degrade to no journal
-            // rather than strand a started execution. Closed tasks still
-            // read the open journal; they just never write into it.
+            // rather than strand a started execution.
             console.error("JOURNAL_CONTEXT_FAILED", { code: error?.code || "UNKNOWN" });
           }
         }
         return executeTask(taskPayload, {
           env, journalContextText,
+          deadlineAt: prepared?.executionDeadline ?? task.executionDeadline ?? null,
           reserveQuota: ({ provider, limit }) => reserveModelQuota(env, { provider, limit }),
         });
       },
@@ -260,7 +267,7 @@ async function processMessage(message, updateId, env) {
         claimEpoch: claim.claimEpoch,
         workerId: WORKER_ID,
         historyRecord: { chatId, model: modelRoute, role: "assistant", content: boundText(replyText, 4000) },
-        journalRecord: isStart || !normalizedText || visibility === "closed" ? null : {
+        journalRecord: isStart || !normalizedText || visibility === "closed" || modelRoute === "routing_error" ? null : {
           chatId,
           participants,
           summary: summarizeJournalEntry({ taskText: normalizedText, reply: replyText, participants }),

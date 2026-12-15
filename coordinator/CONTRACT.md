@@ -181,11 +181,11 @@ secret and structure checks, before any Coordinator call.
 ## Slice 3: cheap workers, journal, quota
 
 `acceptTask` payload v2 adds `participants` (array of participant ids:
-`qwen`, `deepseek`, `mistral`, `gemini`, `luna`, `spark`, `anya`) and
+`qwen`, `haiku`, `deepseek`, `mistral`, `gemini`, `luna`, `spark`, `anya`) and
 `visibility` (`open` | `closed`). Default selection is resolved by the
 Worker at accept time to all configured workers in priority order
-(Gemini first while its daily limit remains, then Qwen, DeepSeek, Mistral,
-Luna; Spark only when `META_MODEL_ENABLED=true`) and stored in
+(Gemini first while its daily limit remains, then Qwen, Haiku, DeepSeek,
+Mistral, Luna; Spark only when `META_MODEL_ENABLED=true`) and stored in
 `task_payloads`, so alarm recovery runs the same participants. Explicit
 user selection overrides priority and keeps user order. `anya` is a
 recognised but unavailable participant: the real Аня has no API into the
@@ -194,7 +194,14 @@ bot and is never substituted by another model.
 `commitResult`/`reconcile` accept an optional `journalRecord`
 (`chatId`, `participants`, `summary` ≤1000 chars, `visibility: "open"`),
 inserted into `gang_journal` in the same transaction as `result_ready`.
-Closed tasks pass `journalRecord: null` and never enter the journal.
+Closed tasks pass `journalRecord: null`, never enter the journal, and do
+not read journal context either (full isolation). Unknown participants or
+commands in an explicit selection commit an explicit `routing_error`
+result with no provider calls; selection never silently widens to all
+workers. `executionDeadline` at accept scales with runnable participants:
+max(5 minutes, 60s overhead + participants × (model timeout + 15s)); the
+runner enforces a time budget with a 15s commit reserve so partial paid
+results are preserved.
 `getJournalContext?chatId=` returns bounded open-journal context
 (`entries`, `contextText`, `truncated`); bounds come from
 `JOURNAL_CONTEXT_MAX_CHARS` (default 6000, cap 12000) and
@@ -204,11 +211,16 @@ Closed tasks pass `journalRecord: null` and never enter the journal.
 provider request in `model_quota_usage` before the provider call and
 returns `allowed`, `used`, `limit`, `remaining`, `quotaDate`
 (America/Los_Angeles date). It backs the Gemini free-tier hard limit
-(`GEMINI_DAILY_LIMIT`, default 20): exhausted quota skips Gemini with a
+(`GEMINI_DAILY_LIMIT`, default 20, hard maximum 20 — config or caller
+values above 20 are clamped): exhausted quota skips Gemini with a
 clear result/journal note and no paid fallback. A reservation counts even
 if the provider call then fails.
 
-Provider calls go through one OpenAI-compatible adapter and are never
+Provider calls go through one adapter (OpenAI-compatible format for most
+workers; Haiku uses Anthropic's native Messages API because Anthropic
+documents its OpenAI-compatible layer as primarily for testing/comparison,
+not production; Gemini requests omit `temperature`, which the model
+ignores and future Google generations will reject) and are never
 auto-retried: network/timeout/invalid-JSON/5xx outcomes are `unknown`
 (the call may have been billed), definite 4xx are classified separately,
 and failures are committed as a user-visible result instead of stranding
