@@ -5,7 +5,7 @@
 // in-flight old task is not silently rerouted to a paid provider.
 import { runWorkers } from "./model-adapter.js";
 
-export const START_MESSAGE = "Three Drots на связи! 🥔\n\nПиши задачу — работают все подключённые дешёвые воркеры. Выбор: /only qwen задача, /qwen задача, «работают Скайнет и Вова: задача». Закрытая задача: /closed задача. Настоящая Аня на пульте в Muse, в боте её API нет.";
+export const START_MESSAGE = "Three Drots на связи! 🥔\n\nПиши задачу — работают все подключённые дешёвые воркеры. Выбор: /only qwen задача, /qwen задача, «работают Скайнет и Qwen: задача». Закрытая задача: /closed задача. Настоящая Аня на пульте в Muse, в боте её API нет.";
 export const EMPTY_GPT_MESSAGE = "Напиши сообщение после команды /gpt или просто отправь текст.";
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20000;
 // Lease/claim TTL is 60s. Cap heartbeat at half the TTL so a bad env value

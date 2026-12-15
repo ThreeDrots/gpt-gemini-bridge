@@ -181,11 +181,11 @@ secret and structure checks, before any Coordinator call.
 ## Slice 3: cheap workers, journal, quota
 
 `acceptTask` payload v2 adds `participants` (array of participant ids:
-`qwen`, `haiku`, `deepseek`, `mistral`, `gemini`, `luna`, `spark`, `anya`) and
+`qwen`, `haiku`, `gemini`, `luna`, `spark`, `anya`) and
 `visibility` (`open` | `closed`). Default selection is resolved by the
 Worker at accept time to all configured workers in priority order
-(Gemini first while its daily limit remains, then Qwen, Haiku, DeepSeek,
-Mistral, Luna; Spark only when `META_MODEL_ENABLED=true`) and stored in
+(Gemini first while its daily limit remains, then Qwen, Haiku, Luna;
+Spark only when `META_MODEL_ENABLED=true`) and stored in
 `task_payloads`, so alarm recovery runs the same participants. Explicit
 user selection overrides priority and keeps user order. `anya` is a
 recognised but unavailable participant: the real Аня has no API into the

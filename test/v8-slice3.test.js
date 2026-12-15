@@ -18,11 +18,10 @@ const chatOk = (content) => jsonResponse({ choices: [{ message: { content } }], 
 describe("slice3 worker config and routing", () => {
   it("configures cheap workers by key presence; Spark optional and not default", () => {
     const all = {
-      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
+      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7",
       GEMINI_API_KEY: "k4", OPENAI_API_KEY: "k5", META_MODEL_API_KEY: "k6",
     };
-    expect(configuredWorkerIds(all)).toEqual(["qwen", "haiku", "deepseek", "mistral", "gemini", "luna"]);
-    expect(getConfiguredWorkers(all).find((w) => w.id === "deepseek").model).toBe("deepseek-flash");
+    expect(configuredWorkerIds(all)).toEqual(["qwen", "haiku", "gemini", "luna"]);
     expect(getConfiguredWorkers(all).find((w) => w.id === "haiku")).toMatchObject({ model: "claude-haiku-5-5", apiFormat: "anthropic" });
     expect(configuredWorkerIds({ ...all, META_MODEL_ENABLED: "true" })).toContain("spark");
     expect(getConfiguredWorkers(all).find((w) => w.id === "qwen").baseUrl).toContain("dashscope");
@@ -31,11 +30,11 @@ describe("slice3 worker config and routing", () => {
 
   it("default priority: Gemini first, then cheap paid; explicit selection overrides", async () => {
     const all = {
-      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3",
+      QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7",
       GEMINI_API_KEY: "k4", OPENAI_API_KEY: "k5",
     };
-    expect(defaultWorkerIds(all)).toEqual(["gemini", "qwen", "haiku", "deepseek", "mistral", "luna"]);
-    expect(resolveWorkers(all, null).map((w) => w.id)).toEqual(["gemini", "qwen", "haiku", "deepseek", "mistral", "luna"]);
+    expect(defaultWorkerIds(all)).toEqual(["gemini", "qwen", "haiku", "luna"]);
+    expect(resolveWorkers(all, null).map((w) => w.id)).toEqual(["gemini", "qwen", "haiku", "luna"]);
     // Explicit user order wins over priority.
     expect(resolveWorkers(all, ["luna", "gemini"]).map((w) => w.id)).toEqual(["luna", "gemini"]);
     // Default run: Gemini answers first while quota remains.
@@ -64,7 +63,7 @@ describe("slice3 worker config and routing", () => {
   it("parses commands, natural phrase, Anya unavailable, closed", () => {
     expect(parseRouting("/all сделай аудит")).toMatchObject({ taskText: "сделай аудит", participantIds: null, explicit: true });
     expect(parseRouting("/only qwen проверь")).toMatchObject({ taskText: "проверь", participantIds: ["qwen"] });
-    expect(parseRouting("/only qwen,deepseek проверь")).toMatchObject({ participantIds: ["qwen", "deepseek"] });
+    expect(parseRouting("/only qwen,luna проверь")).toMatchObject({ participantIds: ["qwen", "luna"] });
     expect(parseRouting("/haiku проверь")).toMatchObject({ taskText: "проверь", participantIds: ["haiku"] });
     expect(parseRouting("/claude проверь")).toMatchObject({ participantIds: ["haiku"] });
     expect(parseRouting("/only qwen,haiku проверь")).toMatchObject({ participantIds: ["qwen", "haiku"] });
@@ -72,7 +71,7 @@ describe("slice3 worker config and routing", () => {
     expect(parseRouting("/gpt привет")).toMatchObject({ taskText: "привет", participantIds: ["luna"] });
     expect(parseRouting("работают Аня и Скайнет: аудит ядра"))
       .toMatchObject({ taskText: "аудит ядра", participantIds: ["anya", "luna"], unavailableIds: ["anya"] });
-    expect(parseRouting("работает Вова посчитай")).toMatchObject({ taskText: "посчитай", participantIds: ["deepseek"] });
+    expect(parseRouting("работает Qwen посчитай")).toMatchObject({ taskText: "посчитай", participantIds: ["qwen"] });
     expect(parseRouting("работают Гена и сестра: тест")).toMatchObject({ participantIds: ["gemini", "spark"] });
     expect(parseRouting("/closed /only qwen секрет")).toMatchObject({ taskText: "секрет", participantIds: ["qwen"], visibility: "closed" });
     expect(parseRouting("закрытая задача: секрет")).toMatchObject({ taskText: "секрет", visibility: "closed" });
@@ -146,12 +145,12 @@ describe("slice3 OpenAI-compatible adapter", () => {
     const bodies = [];
     const fetchImpl = vi.fn(async (url, init) => {
       bodies.push(JSON.parse(init.body));
-      if (String(url).includes("deepseek")) return jsonResponse({ error: {} }, 500);
+      if (String(url).includes("openai")) return jsonResponse({ error: {} }, 500);
       return chatOk("ответ qwen");
     });
     const result = await runWorkers({
-      env: { QWEN_API_KEY: "k1", DEEPSEEK_API_KEY: "k2" },
-      payload: { normalizedText: "аудит", participants: ["anya", "qwen", "deepseek"] },
+      env: { QWEN_API_KEY: "k1", OPENAI_API_KEY: "k2" },
+      payload: { normalizedText: "аудит", participants: ["anya", "qwen", "luna"] },
       journalContextText: "- прошлый итог",
       fetchImpl,
     });
@@ -366,6 +365,12 @@ describe("slice3 audit fixes (Skynet)", () => {
       "/only qwen,deepseekk задача",
       "/only deepseekk задача",
       "/deepseekk задача",
+      "/deepseek задача",
+      "/vova задача",
+      "/mistral задача",
+      "/only qwen,deepseek задача",
+      "/only qwen,mistral задача",
+      "работают qwen и deepseek проверь задачу",
       "работают Аня и Скайнетт: задача",
       "работают qwen и deepseekk проверь задачу",
       "работают бомжи задача",
@@ -390,25 +395,25 @@ describe("slice3 audit fixes (Skynet)", () => {
   it("execution deadline scales with sequential participants", () => {
     expect(executionDeadlineMsForParticipants([], {})).toBe(300000);
     expect(executionDeadlineMsForParticipants(["qwen"], {})).toBe(300000);
-    // 6 workers: 60s overhead + 6 * (60s timeout + 15s) = 510s > flat 300s.
+    // 5 workers: 60s overhead + 5 * (60s timeout + 15s) = 435s > flat 300s.
     expect(executionDeadlineMsForParticipants(
-      ["gemini", "qwen", "deepseek", "mistral", "luna", "spark"], {},
-    )).toBe(510000);
+      ["gemini", "qwen", "haiku", "luna", "spark"], {},
+    )).toBe(435000);
     // Anya is not runnable and does not inflate the deadline.
     expect(executionDeadlineMsForParticipants(["anya", "qwen"], {})).toBe(300000);
-    // Larger configured model timeout scales too: 60 + 6*(180+15) = 1230s.
+    // Larger configured model timeout scales too: 60 + 5*(180+15) = 1035s.
     expect(executionDeadlineMsForParticipants(
-      ["gemini", "qwen", "deepseek", "mistral", "luna", "spark"],
+      ["gemini", "qwen", "haiku", "luna", "spark"],
       { MODEL_TIMEOUT_MS: "180000" },
-    )).toBe(1230000);
+    )).toBe(1035000);
   });
 
   it("time budget preserves partial paid results and skips the rest", async () => {
     let now = 1000000;
     const fetchImpl = vi.fn(async () => { now += 60000; return chatOk("оплаченный ответ"); });
     const result = await runWorkers({
-      env: { QWEN_API_KEY: "k1", DEEPSEEK_API_KEY: "k2", MISTRAL_API_KEY: "k3" },
-      payload: { normalizedText: "задача", participants: ["qwen", "deepseek", "mistral"] },
+      env: { QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k2", OPENAI_API_KEY: "k3" },
+      payload: { normalizedText: "задача", participants: ["qwen", "haiku", "luna"] },
       fetchImpl,
       deadlineAt: 1000000 + 75000, // only first 60s call + 15s commit reserve fits
       nowFn: () => now,

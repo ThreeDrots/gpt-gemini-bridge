@@ -1,7 +1,7 @@
 // Chat adapter for cheap workers.
 //
 // Most workers use the OpenAI-compatible format: Qwen (Alibaba Model Studio
-// compatible mode), DeepSeek, Mistral, GPT-6 Luna (OpenAI), Gemini (Google
+// compatible mode), GPT-6 Luna (OpenAI), Gemini (Google
 // OpenAI-compatible endpoint) and optionally Muse Spark (Meta Model API).
 // Haiku uses Anthropic's native Messages API instead: Anthropic's
 // OpenAI-compatible layer is documented as primarily for testing/comparison,

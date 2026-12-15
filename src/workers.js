@@ -36,28 +36,6 @@ export const WORKER_DEFINITIONS = [
     apiFormat: "anthropic",
   },
   {
-    id: "deepseek",
-    displayName: "DeepSeek (брат Вовы)",
-    role: "память, реестр, спокойный второй взгляд",
-    apiKeyEnv: "DEEPSEEK_API_KEY",
-    baseUrlEnv: "DEEPSEEK_BASE_URL",
-    modelEnv: "DEEPSEEK_MODEL",
-    defaultBaseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-flash",
-    aliases: ["deepseek", "дипсик", "вова", "vova"],
-  },
-  {
-    id: "mistral",
-    displayName: "Mistral (воркер)",
-    role: "дешёвый европейский работник и второй взгляд",
-    apiKeyEnv: "MISTRAL_API_KEY",
-    baseUrlEnv: "MISTRAL_BASE_URL",
-    modelEnv: "MISTRAL_MODEL",
-    defaultBaseUrl: "https://api.mistral.ai/v1",
-    defaultModel: "mistral-small-latest",
-    aliases: ["mistral", "мистраль"],
-  },
-  {
     id: "gemini",
     displayName: "Gemini (брат дяди Гены)",
     role: "бесплатный тариф Google AI Studio, художник и второй взгляд",
@@ -184,7 +162,7 @@ export function configuredWorkerIds(env = {}) {
 // Default priority: Gena/Gemini first while the free daily limit remains,
 // then cheap paid workers. Explicit participant selection overrides this
 // order entirely (user order is preserved in resolveWorkers).
-export const DEFAULT_WORKER_PRIORITY = ["gemini", "qwen", "haiku", "deepseek", "mistral", "luna", "spark"];
+export const DEFAULT_WORKER_PRIORITY = ["gemini", "qwen", "haiku", "luna", "spark"];
 
 export function defaultWorkerIds(env = {}) {
   const configured = new Set(configuredWorkerIds(env));
@@ -249,14 +227,14 @@ function parseNameList(segment) {
 // Supported, deterministic forms (prefix only, so task text is never eaten):
 //   /all <task>                     all configured workers
 //   /only qwen <task>               one worker (comma list allowed)
-//   /only qwen,deepseek <task>
-//   /qwen <task>  /haiku /claude /deepseek /mistral /luna /vova /skynet /gpt
+//   /only qwen,haiku <task>
+//   /qwen <task>  /haiku /claude /gemini /luna /skynet /gpt
 //   работают Аня и Скайнет: <task>  natural phrase (Аня reported unavailable)
 //   работает qwen <task>
-//   участники: qwen, deepseek <task>
+//   участники: qwen, haiku <task>
 //   /closed <task>  /private <task>  закрытая задача: <task>
 // Closed may combine with a participant form: /closed /only qwen <task> or
-// «закрытая задача, работают qwen и deepseek: <task>» is NOT parsed; keep the
+// «закрытая задача, работают qwen и haiku: <task>» is NOT parsed; keep the
 // closed marker first and simple.
 // Default (no selection): participantIds = null meaning all configured.
 export function parseRouting(rawText) {
@@ -287,7 +265,7 @@ export function parseRouting(rawText) {
     explicit = true;
     participantIds = [];
     routingError = `Неизвестный участник: ${unknown.join(", ")}. Никого не запускаю. ` +
-      "Известные: qwen, haiku (Claude), deepseek (Вова), mistral, gemini (Гена), luna (Скайнет), spark (сестра), Аня (недоступна). " +
+      "Известные: qwen, haiku (Claude), gemini (Гена), luna (Скайнет), spark (сестра), Аня (недоступна). " +
       "Пример: /only qwen задача";
     return finish(text);
   };
@@ -318,7 +296,7 @@ export function parseRouting(rawText) {
       participantIds = [id];
       return finish(text.slice(match[0].length));
     }
-    // Unknown slash command (incl. typos like /deepseekk): explicit error,
+    // Unknown slash command (incl. typos like /haikuu): explicit error,
     // not a default run of every configured worker.
     return unknownError([`/${match[1].toLowerCase()}`]);
   }
@@ -352,7 +330,7 @@ export function parseRouting(rawText) {
       }
       const id = ALIAS_TO_ID.get(normalized.replace(/,$/, ""));
       if (!id) {
-        // «работают qwen и deepseekk задача»: after a connector the next
+        // «работают qwen и haikuu задача»: after a connector the next
         // word is a participant name, so an unknown one is a typo in the
         // explicit selection — error, never launch the recognised subset.
         if (pendingConnector) return unknownError([normalized]);

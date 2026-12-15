@@ -16,8 +16,6 @@ Telegram-штаб банды на Cloudflare Worker + Durable Object Coordinator
 | Gemini (брат дяди Гены) | Google AI Studio, OpenAI-compatible endpoint, free tier | `GEMINI_API_KEY` | `gemini-3.8-flash` |
 | Qwen (воркер) | Alibaba Model Studio, compatible mode | `QWEN_API_KEY` | `qwen3.7-flash` |
 | Haiku (воркер) | Anthropic API, нативный Messages API | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` |
-| DeepSeek (брат Вовы) | DeepSeek API | `DEEPSEEK_API_KEY` | `deepseek-flash` |
-| Mistral (воркер) | Mistral API | `MISTRAL_API_KEY` | `mistral-small-latest` |
 | Luna (брат Скайнета) | OpenAI API | `OPENAI_API_KEY` | `gpt-6-luna` |
 | Muse Spark (бездомная сестра) | Meta Model API, **опционально, не default** | `META_MODEL_API_KEY` + `META_MODEL_ENABLED=true` | `muse-spark-1.3` |
 
@@ -27,7 +25,7 @@ Base URL и модель каждого воркера настраиваютс�
 воркер — честная ошибка в ответе, а не placeholder и не тихая подмена.
 
 Приоритет по умолчанию: **Гена/Gemini первый**, пока жив дневной
-бесплатный лимит, затем дешёвые платные Qwen → Haiku → DeepSeek → Mistral → Luna.
+бесплатный лимит, затем дешёвые платные Qwen → Haiku → Luna.
 Haiku ходит в нативный Anthropic Messages API (`/v1/messages`):
 OpenAI-compatible слой Anthropic сам описывает как тестовый, не production.
 Для Gemini `temperature` в запрос не кладётся: модель его игнорирует, а
@@ -52,14 +50,14 @@ America/Los_Angeles (сброс free tier в полночь Pacific). Резер
 
 - обычное сообщение — все подключённые воркеры в порядке приоритета;
 - `/all задача` — все подключённые;
-- `/only qwen задача`, `/only qwen,deepseek задача`;
-- `/qwen`, `/haiku`, `/claude`, `/deepseek`, `/mistral`, `/gemini`, `/luna`, `/vova`, `/skynet`, `/gpt` + задача;
-- `работают Аня и Скайнет: задача`, `работает Вова посчитай`;
+- `/only qwen задача`, `/only qwen,haiku задача`;
+- `/qwen`, `/haiku`, `/claude`, `/gemini`, `/luna`, `/skynet`, `/gpt` + задача;
+- `работают Аня и Скайнет: задача`, `работает Qwen посчитай`;
 - `/closed задача` или `закрытая задача: ...` — закрытая задача: полная
   изоляция, общий журнал не читает и в него не пишет.
   Комбинируется: `/closed /only qwen ...`.
-- Опечатка/неизвестный участник в явном выборе (`/only qwen,deepseekk`,
-  `/deepseekk`, «работают бомжи: ...») — явная ошибка, никого не запускаем;
+- Опечатка/неизвестный участник в явном выборе (`/only qwen,haikuu`,
+  `/haikuu`, «работают бомжи: ...») — явная ошибка, никого не запускаем;
   молчаливого расширения до всех воркеров нет.
 
 Воркеры работают последовательно: каждый следующий видит краткий журнал
@@ -98,7 +96,7 @@ Cloudflare (`wrangler secret put <NAME>`), никогда в чат и не в g
 
 1. Создать Telegram-бота у @BotFather, получить токен.
 2. Завести аккаунты/ключи провайдеров: Google AI Studio (Gemini free),
-   Alibaba Model Studio (Qwen), Anthropic (Haiku), при желании DeepSeek/Mistral/OpenAI;
+   Alibaba Model Studio (Qwen), Anthropic (Haiku), OpenAI (Luna);
    Meta Model API только если включаем сестру.
 3. Положить секреты в Cloudflare, проверить `TELEGRAM_ALLOWED_USER_IDS`.
 4. `wrangler deploy`, поставить webhook на `/webhook` с secret token.
