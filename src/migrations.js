@@ -1,0 +1,121 @@
+export const UNKNOWN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const MIGRATIONS = [
+  {
+    version: 1,
+    queries: [
+      `CREATE TABLE IF NOT EXISTS project_notes (id TEXT PRIMARY KEY, text TEXT CHECK(length(text) <= 1000), tags TEXT, createdAt INTEGER, updatedAt INTEGER, createdBy TEXT, sourceChatId TEXT);`,
+      `CREATE TABLE IF NOT EXISTS chat_history (id TEXT PRIMARY KEY, chatId TEXT, model TEXT, role TEXT, content TEXT CHECK(length(content) <= 4000), createdAt INTEGER);`,
+      `CREATE INDEX IF NOT EXISTS idx_chat_model_time ON chat_history(chatId, model, createdAt DESC);`,
+      `CREATE TABLE IF NOT EXISTS confirmations (id TEXT PRIMARY KEY, chatId TEXT, actionType TEXT, status TEXT CHECK(status IN ('pending', 'executed', 'expired')), payload TEXT, expiresAt INTEGER, createdAt INTEGER);`,
+      `CREATE TABLE IF NOT EXISTS update_dedup (botScope TEXT, updateId INTEGER, chatId TEXT, status TEXT CHECK(status IN ('processing', 'completed', 'failed', 'unknown')), outcome TEXT CHECK(outcome IN ('applied', 'ignored', 'failed', 'pending')), leaseToken TEXT, attempt INTEGER DEFAULT 1, leaseExpiresAt INTEGER, updatedAt INTEGER, PRIMARY KEY (botScope, updateId));`,
+      `CREATE TABLE IF NOT EXISTS idempotency_keys (scope TEXT, operation TEXT, key TEXT, requestHash TEXT, responseData TEXT, status TEXT CHECK(status IN ('processing', 'claimed', 'completed', 'failed', 'unknown')), expiresAt INTEGER, createdAt INTEGER, PRIMARY KEY (scope, operation, key));`,
+      `CREATE TABLE IF NOT EXISTS coordinator_leases (taskId TEXT PRIMARY KEY, workerId TEXT, leaseToken TEXT, attempt INTEGER, leaseExpiresAt INTEGER);`
+    ]
+  },
+  {
+    version: 2,
+    queries: [
+      `ALTER TABLE idempotency_keys ADD COLUMN taskId TEXT;`,
+      `ALTER TABLE idempotency_keys ADD COLUMN attempt INTEGER DEFAULT 1;`,
+      `UPDATE idempotency_keys SET status = 'failed' WHERE status = 'processing' AND taskId IS NULL;`,
+      `UPDATE idempotency_keys SET taskId = 'legacy_' || lower(hex(randomblob(8))) WHERE taskId IS NULL;`,
+      `UPDATE idempotency_keys SET expiresAt = COALESCE(expiresAt, strftime('%s','now') * 1000 + 86400000);`,
+      `UPDATE idempotency_keys SET createdAt = COALESCE(createdAt, strftime('%s','now') * 1000);`,
+      `UPDATE idempotency_keys SET attempt = COALESCE(attempt, 1);`
+    ]
+  },
+  {
+    version: 3,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS migration_audit (migrationVersion INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (migrationVersion, event));`);
+      const counts = sql.exec(`SELECT COUNT(*) AS total, COALESCE(SUM(botScope IS NULL), 0) AS nullBotScope, COALESCE(SUM(updateId IS NULL), 0) AS nullUpdateId, COALESCE(SUM(botScope IS NULL AND updateId IS NULL), 0) AS nullBoth FROM update_dedup WHERE botScope IS NULL OR updateId IS NULL`).one();
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (3, 'v3_update_dedup_null_delete', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify(counts), migrationNow);
+      sql.exec(`DELETE FROM update_dedup WHERE botScope IS NULL OR updateId IS NULL;`);
+      const remaining = sql.exec(`SELECT COUNT(*) AS n FROM update_dedup WHERE botScope IS NULL OR updateId IS NULL`).one().n;
+      if (remaining !== 0) throw new Error(`V3_DEDUP_NULL_DELETE_INCOMPLETE: remaining ${remaining}`);
+      const leaseCounts = sql.exec(`SELECT COUNT(*) AS total, COALESCE(SUM((taskId IS NULL OR TRIM(taskId, char(9,10,11,12,13,32)) = '' OR workerId IS NULL OR TRIM(workerId, char(9,10,11,12,13,32)) = '' OR leaseToken IS NULL OR TRIM(leaseToken, char(9,10,11,12,13,32)) = '' OR attempt IS NULL OR typeof(attempt) <> 'integer' OR attempt < 1 OR leaseExpiresAt IS NULL OR typeof(leaseExpiresAt) <> 'integer')), 0) AS incomplete, COALESCE(SUM((taskId IS NULL OR TRIM(taskId, char(9,10,11,12,13,32)) = '' OR workerId IS NULL OR TRIM(workerId, char(9,10,11,12,13,32)) = '' OR leaseToken IS NULL OR TRIM(leaseToken, char(9,10,11,12,13,32)) = '' OR attempt IS NULL OR typeof(attempt) <> 'integer' OR attempt < 1 OR leaseExpiresAt IS NULL OR typeof(leaseExpiresAt) <> 'integer') AND leaseExpiresAt IS NOT NULL AND typeof(leaseExpiresAt) = 'integer' AND leaseExpiresAt <= ?), 0) AS incompleteExpired, COALESCE(SUM((taskId IS NULL OR TRIM(taskId, char(9,10,11,12,13,32)) = '' OR workerId IS NULL OR TRIM(workerId, char(9,10,11,12,13,32)) = '' OR leaseToken IS NULL OR TRIM(leaseToken, char(9,10,11,12,13,32)) = '' OR attempt IS NULL OR typeof(attempt) <> 'integer' OR attempt < 1 OR leaseExpiresAt IS NULL OR typeof(leaseExpiresAt) <> 'integer') AND (leaseExpiresAt IS NULL OR typeof(leaseExpiresAt) <> 'integer' OR leaseExpiresAt > ?)), 0) AS incompleteLive FROM coordinator_leases`, migrationNow, migrationNow).one();
+      if (leaseCounts.incompleteLive > 0) throw new Error(`V3_LEASE_INCOMPLETE_LIVE: count ${leaseCounts.incompleteLive}`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (3, 'v3_coordinator_leases_incomplete_expired', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify(leaseCounts), migrationNow);
+      const queries = [
+      `CREATE TABLE IF NOT EXISTS update_dedup_new (botScope TEXT NOT NULL, updateId INTEGER NOT NULL, chatId TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('processing', 'completed', 'failed', 'unknown')), outcome TEXT NOT NULL CHECK(outcome IN ('applied', 'ignored', 'failed', 'pending')), leaseToken TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, leaseExpiresAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (botScope, updateId));`,
+      `INSERT INTO update_dedup_new SELECT botScope, updateId, COALESCE(chatId, ''), CASE WHEN status IN ('processing', 'completed', 'failed', 'unknown') THEN status ELSE 'unknown' END, CASE WHEN outcome IN ('applied', 'ignored', 'failed', 'pending') THEN outcome ELSE 'pending' END, COALESCE(leaseToken, ''), COALESCE(attempt, 1), COALESCE(leaseExpiresAt, 0), COALESCE(updatedAt, 0) FROM update_dedup;`,
+      `DROP TABLE update_dedup;`,
+      `ALTER TABLE update_dedup_new RENAME TO update_dedup;`,
+      `CREATE TABLE IF NOT EXISTS idempotency_keys_new (scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL, taskId TEXT NOT NULL, requestHash TEXT NOT NULL, responseData TEXT, status TEXT NOT NULL CHECK(status IN ('processing', 'claimed', 'completed', 'failed', 'unknown')), expiresAt INTEGER NOT NULL, createdAt INTEGER NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, claimToken TEXT, claimedBy TEXT, claimExpiresAt INTEGER, PRIMARY KEY (scope, operation, key));`,
+      `INSERT INTO idempotency_keys_new SELECT COALESCE(scope, 'legacy_s_' || lower(hex(randomblob(8)))), COALESCE(operation, 'legacy_o_' || lower(hex(randomblob(8)))), COALESCE(key, 'legacy_k_' || lower(hex(randomblob(8)))), COALESCE(taskId, 'legacy_t_' || lower(hex(randomblob(8)))), COALESCE(requestHash, 'legacy_h_' || lower(hex(randomblob(8)))), responseData, CASE WHEN status IN ('processing', 'claimed', 'completed', 'failed', 'unknown') THEN status ELSE 'failed' END, COALESCE(expiresAt, 0), COALESCE(createdAt, 0), COALESCE(attempt, 1), NULL, NULL, NULL FROM idempotency_keys;`,
+      `DROP TABLE idempotency_keys;`,
+      `ALTER TABLE idempotency_keys_new RENAME TO idempotency_keys;`,
+      `CREATE TABLE IF NOT EXISTS coordinator_leases_new (taskId TEXT NOT NULL PRIMARY KEY, workerId TEXT NOT NULL, leaseToken TEXT NOT NULL, attempt INTEGER NOT NULL, leaseExpiresAt INTEGER NOT NULL);`,
+      `INSERT INTO coordinator_leases_new SELECT taskId, workerId, leaseToken, attempt, leaseExpiresAt FROM coordinator_leases WHERE taskId IS NOT NULL AND TRIM(taskId, char(9,10,11,12,13,32)) <> '' AND workerId IS NOT NULL AND TRIM(workerId, char(9,10,11,12,13,32)) <> '' AND leaseToken IS NOT NULL AND TRIM(leaseToken, char(9,10,11,12,13,32)) <> '' AND attempt IS NOT NULL AND typeof(attempt) = 'integer' AND attempt >= 1 AND leaseExpiresAt IS NOT NULL AND typeof(leaseExpiresAt) = 'integer';`,
+      `DROP TABLE coordinator_leases;`,
+      `ALTER TABLE coordinator_leases_new RENAME TO coordinator_leases;`
+      ];
+      for (const query of queries) sql.exec(query);
+    }
+  },
+  {
+    version: 4,
+    apply(sql, migrationNow) {
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN unknownSince INTEGER;`);
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN unknownExpiresAt INTEGER;`);
+      sql.exec(`ALTER TABLE idempotency_keys ADD COLUMN terminalContext TEXT;`);
+      sql.exec(
+        `UPDATE idempotency_keys SET unknownSince=?, unknownExpiresAt=?
+         WHERE status='unknown' AND (unknownSince IS NULL OR unknownExpiresAt IS NULL)`,
+        migrationNow, migrationNow + UNKNOWN_RETENTION_MS,
+      );
+      sql.exec(`CREATE TABLE idempotency_tombstones (
+        scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL,
+        taskId TEXT NOT NULL, requestHash TEXT NOT NULL, reason TEXT NOT NULL,
+        sourceStatus TEXT NOT NULL CHECK(sourceStatus IN ('unknown','completed','failed')),
+        terminalContext TEXT, createdAt INTEGER NOT NULL, retentionExpiresAt INTEGER,
+        PRIMARY KEY(scope, operation, key)
+      );`);
+      sql.exec(`CREATE INDEX idx_idem_status_expiry ON idempotency_keys(status, expiresAt);`);
+      sql.exec(`CREATE INDEX idx_idem_expiry ON idempotency_keys(expiresAt);`);
+      sql.exec(`CREATE INDEX idx_idem_task ON idempotency_keys(taskId);`);
+      sql.exec(`CREATE INDEX idx_idem_unknown_expiry ON idempotency_keys(status, unknownExpiresAt);`);
+      sql.exec(`CREATE INDEX idx_idem_claim_expiry ON idempotency_keys(claimExpiresAt);`);
+      sql.exec(`CREATE INDEX idx_lease_expiry ON coordinator_leases(leaseExpiresAt);`);
+      sql.exec(`CREATE INDEX idx_dedup_updated ON update_dedup(updatedAt);`);
+      sql.exec(`CREATE INDEX idx_tombstone_task ON idempotency_tombstones(taskId);`);
+      sql.exec(`CREATE INDEX idx_tombstone_expiry ON idempotency_tombstones(retentionExpiresAt);`);
+    }
+  },
+  {
+    version: 5,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS migration_audit (migrationVersion INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (migrationVersion, event));`);
+      const before = sql.exec(`SELECT COUNT(*) AS n FROM update_dedup`).one().n;
+      sql.exec(`CREATE TABLE update_dedup_new (botScope TEXT NOT NULL, updateId INTEGER NOT NULL, chatId TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('processing', 'completed', 'failed', 'unknown', 'retired')), outcome TEXT NOT NULL CHECK(outcome IN ('applied', 'ignored', 'failed', 'pending')), leaseToken TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, leaseExpiresAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (botScope, updateId));`);
+      sql.exec(`INSERT INTO update_dedup_new SELECT botScope, updateId, chatId, status, outcome, leaseToken, attempt, leaseExpiresAt, updatedAt FROM update_dedup;`);
+      sql.exec(`DROP TABLE update_dedup;`);
+      sql.exec(`ALTER TABLE update_dedup_new RENAME TO update_dedup;`);
+      sql.exec(`CREATE INDEX idx_dedup_updated ON update_dedup(updatedAt);`);
+      const after = sql.exec(`SELECT COUNT(*) AS n FROM update_dedup`).one().n;
+      if (after !== before) throw new Error(`V5_DEDUP_ROW_COUNT_CHANGED: before ${before}, after ${after}`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (5, 'v5_update_dedup_retired_status', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ rowsBefore: before, rowsAfter: after }), migrationNow);
+    }
+  }
+,
+  {
+    version: 6,
+    apply(sql, migrationNow) {
+      sql.exec(`ALTER TABLE update_dedup ADD COLUMN retiredAt INTEGER;`);
+      sql.exec(`CREATE TABLE dedup_tombstone_intervals (botScope TEXT NOT NULL, sourceScope TEXT NOT NULL, sourceEpoch INTEGER NOT NULL DEFAULT 1 CHECK(sourceEpoch >= 1), rangeStart INTEGER NOT NULL, rangeEnd INTEGER NOT NULL CHECK(rangeEnd >= rangeStart), createdAt INTEGER NOT NULL, PRIMARY KEY (botScope, sourceScope, sourceEpoch, rangeStart));`);
+      sql.exec(`CREATE INDEX idx_dedup_tombstone_range ON dedup_tombstone_intervals(botScope, sourceScope, sourceEpoch, rangeStart, rangeEnd);`);
+      sql.exec(`CREATE TRIGGER dedup_tombstone_no_overlap_insert BEFORE INSERT ON dedup_tombstone_intervals WHEN EXISTS (SELECT 1 FROM dedup_tombstone_intervals WHERE botScope=NEW.botScope AND sourceScope=NEW.sourceScope AND sourceEpoch=NEW.sourceEpoch AND rangeStart<=NEW.rangeEnd AND rangeEnd>=NEW.rangeStart) BEGIN SELECT RAISE(ABORT, 'DEDUP_TOMBSTONE_OVERLAP'); END;`);
+      sql.exec(`CREATE TRIGGER dedup_tombstone_no_overlap_update BEFORE UPDATE ON dedup_tombstone_intervals WHEN EXISTS (SELECT 1 FROM dedup_tombstone_intervals WHERE rowid<>OLD.rowid AND botScope=NEW.botScope AND sourceScope=NEW.sourceScope AND sourceEpoch=NEW.sourceEpoch AND rangeStart<=NEW.rangeEnd AND rangeEnd>=NEW.rangeStart) BEGIN SELECT RAISE(ABORT, 'DEDUP_TOMBSTONE_OVERLAP'); END;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (6, 'v6_retired_at_tombstone_intervals', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ retiredAtColumn: true, intervalTombstones: true }), migrationNow);
+    }
+  },
+  {
+    version: 7,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TRIGGER confirmations_transition_guard BEFORE UPDATE OF status ON confirmations WHEN NOT (OLD.status='pending' AND NEW.status IN ('executed','expired')) BEGIN SELECT RAISE(ABORT, 'CONFIRMATION_TRANSITION_INVALID'); END;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (7, 'v7_confirmations_transition_guard', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ allowed: ['pending->executed','pending->expired'] }), migrationNow);
+    }
+  }
+
+];

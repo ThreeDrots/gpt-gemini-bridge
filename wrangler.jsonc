@@ -1,0 +1,20 @@
+{
+  "name": "three-drots",
+  "main": "src/worker.js",
+  "compatibility_date": "2024-10-22",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "THREE_DROTS_COORDINATOR",
+        "class_name": "ThreeDrotsCoordinator"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ThreeDrotsCoordinator"]
+    }
+  ],
+  "vars": {}
+}

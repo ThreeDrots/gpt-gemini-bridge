@@ -53,35 +53,32 @@ async function processMessage(message, updateId, env) {
   const rawText = message.text.trim();
   if (!rawText) return;
 
-  if (/^\/start(?:@\w+)?(?:\s|$)/i.test(rawText)) {
-    await sendTelegram(env, chatId, START_MESSAGE);
-    return;
-  }
-
-  const userText = extractUserText(rawText);
+  const isStart = /^\/start(?:@\w+)?(?:\s|$)/i.test(rawText);
+  const userText = isStart ? "/start" : extractUserText(rawText);
   if (!userText) {
     await sendTelegram(env, chatId, "Напиши сообщение после команды /gpt или просто отправь текст.");
     return;
   }
 
   const scope = `telegram:${chatId}`;
-  const operation = "telegram_message";
+  const operation = isStart ? "telegram_start" : "telegram_message";
   const key = String(updateId);
   const taskId = `telegram_${updateId}`;
-  const requestHash = await sha256(JSON.stringify({ chatId, updateId, text: userText }));
+  const requestHash = await sha256(JSON.stringify({ chatId, updateId, operation, text: userText }));
 
   try {
     const task = await createTask(env, { taskId, workerId: WORKER_ID, scope, operation, key, requestHash });
     const claim = await claimExecution(env, { scope, operation, key, workerId: WORKER_ID, leaseToken: task.leaseToken });
-    
-    const reply = `[AI Router] Ответ на: ${userText}`;
-    
+
+    // Placeholder reply until a real model is connected; /start is a fixed system reply.
+    const reply = isStart ? START_MESSAGE : `[AI Router] Ответ на: ${userText}`;
+
     await commitResult(env, {
       scope, operation, key, requestHash,
       responseData: { chatId, updateId, text: reply },
       taskId: task.taskId, leaseToken: task.leaseToken, attempt: task.attempt, claimToken: claim.claimToken,
       workerId: WORKER_ID,
-      historyRecord: { chatId, model: "placeholder", role: "assistant", content: reply },
+      historyRecord: { chatId, model: isStart ? "system" : "placeholder", role: "assistant", content: reply },
     });
     
     await sendTelegram(env, chatId, reply);

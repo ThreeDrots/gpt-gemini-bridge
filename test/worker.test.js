@@ -25,11 +25,41 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     expect(res.status).toBe(403);
   });
 
-  it("2. Команда /start отправляет приветствие", async () => {
+  it("2. Команда /start идёт через координатор и отправляет приветствие", async () => {
+    createTask.mockResolvedValue({ taskId: "telegram_1", leaseToken: "lt", attempt: 1 });
+    claimExecution.mockResolvedValue({ claimToken: "ct" });
+    commitResult.mockResolvedValue({ chatId: "123", updateId: 1, text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы." });
+
     const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { text: "/start", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
     expect(res.status).toBe(200);
+    expect(createTask).toHaveBeenCalledWith(env, expect.objectContaining({ operation: "telegram_start", key: "1" }));
+    expect(claimExecution).toHaveBeenCalled();
+    expect(commitResult).toHaveBeenCalledWith(env, expect.objectContaining({
+      operation: "telegram_start",
+      responseData: expect.objectContaining({ text: expect.stringContaining("Three Drots на связи") }),
+      historyRecord: expect.objectContaining({ model: "system" }),
+    }));
     expect(global.fetch).toHaveBeenCalledWith("https://api.telegram.org/bottest_token/sendMessage", expect.objectContaining({ method: "POST" }));
+  });
+
+  it("2a. Повторный /start восстанавливает сохранённое приветствие через дедупликацию", async () => {
+    createTask.mockRejectedValue({ code: "INVALID_STATE_COMPLETED" });
+    getStatus.mockResolvedValue({
+      status: "completed",
+      responseData: { text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы." },
+    });
+
+    const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { text: "/start", chat: { id: 123 } } }) });
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(200);
+    expect(getStatus).toHaveBeenCalledWith(env, { scope: "telegram:123", operation: "telegram_start", key: "1" });
+    expect(claimExecution).not.toHaveBeenCalled();
+    expect(commitResult).not.toHaveBeenCalled();
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://api.telegram.org/bottest_token/sendMessage",
+      expect.objectContaining({ body: expect.stringContaining("Three Drots на связи") }),
+    );
   });
 
   it("3. Обычный текст вызывает координатор и отправляет ответ", async () => {
