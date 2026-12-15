@@ -341,6 +341,7 @@ export function parseRouting(rawText) {
       consumed++;
       if (/[:—-]$/.test(token)) break;
     }
+    if (pendingConnector) return unknownError(["и"]);
     if (ids.length) {
       explicit = true;
       participantIds = ids;
