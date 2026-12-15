@@ -342,11 +342,23 @@ export function parseRouting(rawText) {
     const tokens = rest.split(/\s+/);
     const ids = [];
     let consumed = 0;
+    let pendingConnector = false;
     for (const token of tokens) {
       const normalized = normalizeNameToken(token);
-      if (["и", "and", "&"].includes(normalized) && ids.length) { consumed++; continue; }
+      if (["и", "and", "&"].includes(normalized) && ids.length) {
+        consumed++;
+        pendingConnector = true;
+        continue;
+      }
       const id = ALIAS_TO_ID.get(normalized.replace(/,$/, ""));
-      if (!id) break;
+      if (!id) {
+        // «работают qwen и deepseekk задача»: after a connector the next
+        // word is a participant name, so an unknown one is a typo in the
+        // explicit selection — error, never launch the recognised subset.
+        if (pendingConnector) return unknownError([normalized]);
+        break;
+      }
+      pendingConnector = false;
       if (!ids.includes(id)) ids.push(id);
       consumed++;
       if (/[:—-]$/.test(token)) break;

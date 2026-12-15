@@ -350,6 +350,14 @@ describe("slice3 webhook with cheap workers + journal", () => {
     const journal = await getJournalContext(testEnv, { chatId: String(chatId) });
     expect(journal.contextText).not.toContain("deepseekk");
   });
+
+  it("typo after connector without colon replies error and calls no provider", async () => {
+    const res = await webhook(9306, "работают qwen и deepseekk проверь задачу");
+    expect(res.status).toBe(200);
+    expect(providerCalls).toHaveLength(0);
+    expect(telegramCalls.at(-1).text).toContain("Неизвестный участник: deepseekk");
+    expect(telegramCalls.at(-1).text).toContain("Никого не запускаю");
+  });
 });
 
 describe("slice3 audit fixes (Skynet)", () => {
@@ -359,6 +367,7 @@ describe("slice3 audit fixes (Skynet)", () => {
       "/only deepseekk задача",
       "/deepseekk задача",
       "работают Аня и Скайнетт: задача",
+      "работают qwen и deepseekk проверь задачу",
       "работают бомжи задача",
       "/only",
     ]) {
