@@ -10,7 +10,8 @@ export class CoordinatorError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 30000;
-const KNOWN_STATUSES = new Set(["accepted", "processing", "claimed", "completed", "failed", "unknown"]);
+const GET_STATUS_STATUSES = new Set(["processing", "claimed", "completed", "failed", "unknown"]);
+const RECOVERY_STATUSES = new Set(["accepted", "claimed", "completed", "failed", "unknown"]);
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -41,7 +42,7 @@ function validateData(endpoint, data, status) {
     if (!isPositiveInteger(data.attempt)) throw invalidResponse(status, "data.attempt");
     if (!isPositiveInteger(data.leaseExpiresAt)) throw invalidResponse(status, "data.leaseExpiresAt");
     if (endpoint === "acceptTask") {
-      if (!["accepted", "processing", "claimed"].includes(data.status)) throw invalidResponse(status, "data.status");
+      if (!["accepted", "claimed"].includes(data.status)) throw invalidResponse(status, "data.status");
       if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
       if (!Number.isInteger(data.claimEpoch) || data.claimEpoch < 0) throw invalidResponse(status, "data.claimEpoch");
       if (!(data.executionStartedAt === null || isPositiveInteger(data.executionStartedAt))) {
@@ -56,7 +57,7 @@ function validateData(endpoint, data, status) {
     if (!isPositiveInteger(data.claimEpoch)) throw invalidResponse(status, "data.claimEpoch");
     if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
   } else if (endpoint === "heartbeat") {
-    if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
+    if (data.status !== "claimed") throw invalidResponse(status, "data.status");
     if (!isPositiveInteger(data.leaseExpiresAt)) throw invalidResponse(status, "data.leaseExpiresAt");
     if (!isPositiveInteger(data.claimExpiresAt)) throw invalidResponse(status, "data.claimExpiresAt");
     if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
@@ -65,8 +66,9 @@ function validateData(endpoint, data, status) {
     if (!isPositiveInteger(data.executionStartedAt)) throw invalidResponse(status, "data.executionStartedAt");
     if (!isPositiveInteger(data.claimEpoch)) throw invalidResponse(status, "data.claimEpoch");
     if (!isPositiveInteger(data.executionDeadline)) throw invalidResponse(status, "data.executionDeadline");
+    if (typeof data.alreadyStarted !== "boolean") throw invalidResponse(status, "data.alreadyStarted");
   } else if (endpoint === "getRecoveryState") {
-    if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
+    if (!RECOVERY_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
     if (!isNonEmptyString(data.classification)) throw invalidResponse(status, "data.classification");
     if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
     if (!isPositiveInteger(data.attempt)) throw invalidResponse(status, "data.attempt");
@@ -76,7 +78,7 @@ function validateData(endpoint, data, status) {
     if (typeof data.retired !== "boolean") throw invalidResponse(status, "data.retired");
     if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
   } else if (endpoint === "getStatus") {
-    if (!KNOWN_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
+    if (!GET_STATUS_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
     if (!("responseData" in data) || (data.responseData !== null && !isRecord(data.responseData))) {
       throw invalidResponse(status, "data.responseData");
     }

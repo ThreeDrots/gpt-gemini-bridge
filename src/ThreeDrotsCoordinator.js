@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { MIGRATIONS, UNKNOWN_RETENTION_MS } from "./migrations.js";
-import { executeTask } from "./executor.js";
+import { runPreparedExecution } from "./executor.js";
 
 const LEASE_MS = 60000;
 const CLAIM_MS = 60000;
@@ -151,8 +151,14 @@ function validateAcceptPayload(payload) {
   return null;
 }
 
-function claimRequestIdFor(taskId, attempt, supplied) {
-  return typeof supplied === "string" && supplied.trim() ? supplied : `${taskId}:${attempt}:claim-v1`;
+async function claimRequestIdFor(taskId, attempt) {
+  const bytes = new TextEncoder().encode(`${taskId}:${attempt}:claim-v1`);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function legacyClaimRequestIdFor(taskId, attempt) {
+  return `${taskId}:${attempt}:claim-v1`;
 }
 
 const SAFE_OPERATIONS = new Set([
@@ -308,6 +314,152 @@ export class ThreeDrotsCoordinator extends DurableObject {
     return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
   }
 
+
+  // Single fencing transition used by Worker claim/recover endpoints and by
+  // Alarm takeover. Modes differ only in who may prepare and whether an
+  // expired lease may be rotated; state, epoch and started checks are shared.
+  prepareExecutionTransition({
+    mode, scope, operation, key, taskId = null, workerId, leaseToken = null,
+    attempt = null, claimRequestId, expectedClaimEpoch = null, now = Date.now(),
+  }) {
+    return this.ctx.storage.transactionSync(() => {
+      const idem = this.ctx.storage.sql.exec(
+        `SELECT taskId, status, claimToken, claimedBy, claimExpiresAt, attempt,
+                claimRequestId, claimEpoch, executionStartedAt, executionDeadline
+         FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`,
+        scope, operation, key,
+      ).toArray()[0];
+      if (!idem) return { error: "NOT_FOUND", status: 404 };
+      if (taskId && idem.taskId !== taskId) return { error: "TASK_MISMATCH", status: 409 };
+      if (attempt !== null && idem.attempt !== attempt) return { error: "LEASE_CONFLICT", status: 409 };
+      if (idem.status === "completed") return { error: mode === "claim" ? "ALREADY_COMPLETED" : "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
+      if (idem.status === "failed") return { error: "INVALID_STATE_FAILED", status: 409 };
+      if (idem.status === "unknown") return { error: mode === "claim" ? "REQUIRES_RECONCILE" : "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
+      if (idem.status !== "processing" && idem.status !== "claimed") {
+        return { error: mode === "recover" ? "INVALID_STATE_FOR_RECOVER_CLAIM" : "INVALID_STATE", status: 409 };
+      }
+      if (idem.executionStartedAt) return { error: "EXECUTION_ALREADY_STARTED", status: 409 };
+
+      const lease = this.ctx.storage.sql.exec(
+        `SELECT leaseToken, workerId, attempt, leaseExpiresAt, executionDeadline
+         FROM coordinator_leases WHERE taskId=?`, idem.taskId,
+      ).toArray()[0];
+      const executionDeadline = Number.isInteger(idem.executionDeadline)
+        ? idem.executionDeadline
+        : (Number.isInteger(lease?.executionDeadline) ? lease.executionDeadline : now + EXECUTION_DEADLINE_MS);
+      if (executionDeadline <= now) return { error: "EXECUTION_DEADLINE_EXCEEDED", status: 409 };
+
+      if (mode === "claim") {
+        if (!lease) return { error: "LEASE_EXPIRED", status: 409 };
+        if (lease.workerId !== workerId) return { error: "LEASE_OWNED_BY_ANOTHER_WORKER", status: 403 };
+        if (lease.leaseToken !== leaseToken) return { error: "INVALID_LEASE_TOKEN", status: 403 };
+        if (lease.attempt !== idem.attempt) return { error: "LEASE_CONFLICT", status: 409 };
+        if (lease.leaseExpiresAt <= now) return { error: "LEASE_EXPIRED", status: 409 };
+        if (idem.status === "claimed") {
+          if (!Number.isInteger(idem.claimExpiresAt) || idem.claimExpiresAt <= now) {
+            return { error: "CLAIM_EXPIRED", status: 409 };
+          }
+          return { error: "ALREADY_CLAIMED", status: 409 };
+        }
+      } else if (mode === "recover") {
+        if (idem.status !== "claimed") return { error: "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
+        const storedRequest = idem.claimRequestId;
+        if (storedRequest !== claimRequestId && storedRequest !== legacyClaimRequestIdFor(idem.taskId, idem.attempt)) {
+          return { error: "INVALID_CLAIM_REQUEST", status: 403 };
+        }
+        if (idem.claimEpoch !== expectedClaimEpoch) return { error: "CLAIM_EPOCH_CONFLICT", status: 409 };
+        if (idem.claimedBy !== workerId) return { error: "CLAIM_OWNED_BY_ANOTHER_WORKER", status: 403 };
+        if (!lease) return { error: "LEASE_NOT_FOUND", status: 409 };
+        if (lease.workerId !== workerId) return { error: "LEASE_OWNED_BY_ANOTHER_WORKER", status: 403 };
+        if (lease.leaseToken !== leaseToken || lease.attempt !== idem.attempt) {
+          return { error: "LEASE_CONFLICT", status: 409 };
+        }
+        if (lease.leaseExpiresAt <= now) return { error: "LEASE_EXPIRED", status: 409 };
+      } else if (mode === "alarm") {
+        const due = !lease || lease.leaseExpiresAt <= now ||
+          (idem.status === "claimed" && (!Number.isInteger(idem.claimExpiresAt) || idem.claimExpiresAt <= now));
+        if (!due) return { error: "EXECUTION_NOT_DUE", status: 409 };
+        if (expectedClaimEpoch !== null && idem.claimEpoch !== expectedClaimEpoch) {
+          return { error: "CLAIM_EPOCH_CONFLICT", status: 409 };
+        }
+      } else {
+        return { error: "INVALID_PREPARE_MODE", status: 400 };
+      }
+
+      const currentEpoch = Number.isInteger(idem.claimEpoch) ? idem.claimEpoch : 0;
+      const claimEpoch = currentEpoch + 1;
+      const claimToken = crypto.randomUUID();
+      const claimExpiresAt = Math.min(now + CLAIM_MS, executionDeadline);
+      const effectiveLeaseToken = mode === "alarm" ? crypto.randomUUID() : leaseToken;
+      const leaseExpiresAt = mode === "alarm"
+        ? Math.min(now + LEASE_MS, executionDeadline)
+        : lease.leaseExpiresAt;
+
+      let updated;
+      if (mode === "claim") {
+        updated = this.ctx.storage.sql.exec(
+          `UPDATE idempotency_keys SET status='claimed', claimToken=?, claimedBy=?, claimExpiresAt=?,
+             claimRequestId=?, claimEpoch=?, executionStartedAt=NULL, executionDeadline=?
+           WHERE scope=? AND operation=? AND key=? AND status='processing' AND attempt=?
+             AND executionStartedAt IS NULL
+             AND EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId
+               AND l.workerId=? AND l.leaseToken=? AND l.attempt=? AND l.leaseExpiresAt>?)
+           RETURNING taskId`,
+          claimToken, workerId, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline,
+          scope, operation, key, idem.attempt, workerId, leaseToken, idem.attempt, now,
+        ).toArray();
+      } else if (mode === "recover") {
+        updated = this.ctx.storage.sql.exec(
+          `UPDATE idempotency_keys SET claimToken=?, claimEpoch=?, claimExpiresAt=?, claimedBy=?, claimRequestId=?
+           WHERE scope=? AND operation=? AND key=? AND taskId=? AND status='claimed' AND attempt=?
+             AND claimRequestId IN (?, ?) AND claimEpoch=? AND executionStartedAt IS NULL AND claimedBy=?
+             AND EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId
+               AND l.workerId=? AND l.leaseToken=? AND l.attempt=? AND l.leaseExpiresAt>?)
+           RETURNING taskId`,
+          claimToken, claimEpoch, claimExpiresAt, workerId, claimRequestId,
+          scope, operation, key, idem.taskId, idem.attempt,
+          claimRequestId, legacyClaimRequestIdFor(idem.taskId, idem.attempt),
+          expectedClaimEpoch, workerId, workerId, leaseToken, idem.attempt, now,
+        ).toArray();
+      } else {
+        updated = this.ctx.storage.sql.exec(
+          `UPDATE idempotency_keys SET status='claimed', claimToken=?, claimedBy=?, claimExpiresAt=?,
+             claimRequestId=?, claimEpoch=?, executionDeadline=?
+           WHERE scope=? AND operation=? AND key=? AND taskId=? AND status IN ('processing','claimed')
+             AND attempt=? AND claimEpoch=? AND executionStartedAt IS NULL
+           RETURNING taskId`,
+          claimToken, workerId, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline,
+          scope, operation, key, idem.taskId, idem.attempt, currentEpoch,
+        ).toArray();
+      }
+      if (updated.length !== 1) {
+        return { error: mode === "claim" ? "CONCURRENT_CLAIM" : "CLAIM_EPOCH_CONFLICT", status: 409 };
+      }
+
+      if (mode === "alarm") {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO coordinator_leases (taskId, workerId, leaseToken, attempt, leaseExpiresAt, executionDeadline)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(taskId) DO UPDATE SET workerId=excluded.workerId, leaseToken=excluded.leaseToken,
+             attempt=excluded.attempt, leaseExpiresAt=excluded.leaseExpiresAt,
+             executionDeadline=excluded.executionDeadline`,
+          idem.taskId, workerId, effectiveLeaseToken, idem.attempt, leaseExpiresAt, executionDeadline,
+        );
+      }
+
+      return {
+        ok: true,
+        data: {
+          status: "claimed", claimToken, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline,
+        },
+        prepared: {
+          taskId: idem.taskId, attempt: idem.attempt, leaseToken: effectiveLeaseToken,
+          leaseExpiresAt, claimToken, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline,
+        },
+      };
+    });
+  }
+
   async handleClaimExecution(payload) {
     const vp = validatePayload(payload);
     if (vp) return apiError("INVALID_PAYLOAD", 400);
@@ -317,52 +469,20 @@ export class ThreeDrotsCoordinator extends DurableObject {
       (suppliedClaimRequestId === undefined ? null : validateField(suppliedClaimRequestId, "claimRequestId", "string", 512));
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
 
+    const identity = this.ctx.storage.sql.exec(
+      `SELECT taskId, attempt FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`,
+      scope, operation, key,
+    ).toArray()[0];
+    const claimRequestId = identity ? await claimRequestIdFor(identity.taskId, identity.attempt) : null;
+    if (identity && suppliedClaimRequestId !== undefined && suppliedClaimRequestId !== claimRequestId) {
+      this.safeLog("INVALID_CLAIM_REQUEST", { scope, operation, taskId: identity.taskId });
+      return apiError("INVALID_CLAIM_REQUEST", 403);
+    }
+
     let result;
     try {
-      result = this.ctx.storage.transactionSync(() => {
-        const now = Date.now();
-        const idem = this.ctx.storage.sql.exec(
-          `SELECT taskId, status, claimToken, claimedBy, claimExpiresAt, attempt, claimEpoch, executionStartedAt, executionDeadline FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`,
-          scope, operation, key,
-        ).toArray()[0];
-        if (!idem) return { error: "NOT_FOUND", status: 404 };
-        if (idem.status === "completed") return { error: "ALREADY_COMPLETED", status: 409 };
-        if (idem.status === "failed") return { error: "INVALID_STATE_FAILED", status: 409 };
-        if (idem.status === "unknown") return { error: "REQUIRES_RECONCILE", status: 409 };
-        if (idem.status !== "processing" && idem.status !== "claimed") return { error: "INVALID_STATE", status: 409 };
-
-        const lease = this.ctx.storage.sql.exec(
-          `SELECT leaseToken, workerId, attempt, leaseExpiresAt FROM coordinator_leases WHERE taskId=?`, idem.taskId,
-        ).toArray()[0];
-        if (!lease) return { error: "LEASE_EXPIRED", status: 409 };
-        if (lease.workerId !== workerId) return { error: "LEASE_OWNED_BY_ANOTHER_WORKER", status: 403 };
-        if (lease.leaseToken !== leaseToken) return { error: "INVALID_LEASE_TOKEN", status: 403 };
-        if (lease.attempt !== idem.attempt) return { error: "LEASE_CONFLICT", status: 409 };
-        if (lease.leaseExpiresAt <= now) return { error: "LEASE_EXPIRED", status: 409 };
-        if (idem.status === "claimed") {
-          if (!Number.isInteger(idem.claimExpiresAt) || idem.claimExpiresAt <= now) return { error: "CLAIM_EXPIRED", status: 409 };
-          return { error: "ALREADY_CLAIMED", status: 409 };
-        }
-
-        const executionDeadline = Number.isInteger(idem.executionDeadline) ? idem.executionDeadline : now + EXECUTION_DEADLINE_MS;
-        if (executionDeadline <= now) return { error: "EXECUTION_DEADLINE_EXCEEDED", status: 409 };
-        const claimToken = crypto.randomUUID();
-        const claimExpiresAt = Math.min(now + CLAIM_MS, executionDeadline);
-        const claimRequestId = claimRequestIdFor(idem.taskId, idem.attempt, suppliedClaimRequestId);
-        const claimEpoch = (Number.isInteger(idem.claimEpoch) ? idem.claimEpoch : 0) + 1;
-        const update = this.ctx.storage.sql.exec(
-          `UPDATE idempotency_keys SET status='claimed', claimToken=?, claimedBy=?, claimExpiresAt=?,
-             claimRequestId=?, claimEpoch=?, executionStartedAt=NULL, executionDeadline=?
-           WHERE scope=? AND operation=? AND key=? AND status='processing' AND attempt=?
-             AND EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId
-               AND l.workerId=? AND l.leaseToken=? AND l.attempt=? AND l.leaseExpiresAt>?)
-           RETURNING taskId`,
-          claimToken, workerId, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline,
-          scope, operation, key, idem.attempt,
-          workerId, leaseToken, idem.attempt, now,
-        ).toArray();
-        if (update.length !== 1) return { error: "CONCURRENT_CLAIM", status: 409 };
-        return { ok: true, data: { status: "claimed", claimToken, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline } };
+      result = this.prepareExecutionTransition({
+        mode: "claim", scope, operation, key, workerId, leaseToken, claimRequestId,
       });
     } catch (err) {
       return this.handleError(err, { scope, operation, key });
@@ -372,9 +492,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
       return apiError(result.error, result.status);
     }
     await this.scheduleAlarm();
-    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, data: result.data }), { headers: { "Content-Type": "application/json" } });
   }
-
 
   async handleAcceptTask(payload) {
     const vp = validatePayload(payload);
@@ -521,51 +640,17 @@ export class ThreeDrotsCoordinator extends DurableObject {
       validateField(expectedClaimEpoch, "expectedClaimEpoch", "integer");
     if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
 
+    const expectedClaimRequestId = await claimRequestIdFor(taskId, attempt);
+    if (claimRequestId !== expectedClaimRequestId) {
+      this.safeLog("INVALID_CLAIM_REQUEST", { scope, operation, taskId });
+      return apiError("INVALID_CLAIM_REQUEST", 403);
+    }
+
     let result;
     try {
-      result = this.ctx.storage.transactionSync(() => {
-        const now = Date.now();
-        const idem = this.ctx.storage.sql.exec(
-          `SELECT taskId, status, attempt, claimRequestId, claimEpoch, executionStartedAt, executionDeadline, claimedBy
-           FROM idempotency_keys WHERE scope=? AND operation=? AND key=?`, scope, operation, key,
-        ).toArray()[0];
-        if (!idem) return { error: "NOT_FOUND", status: 404 };
-        if (idem.taskId !== taskId) return { error: "TASK_MISMATCH", status: 409 };
-        if (idem.status !== "claimed") return { error: "INVALID_STATE_FOR_RECOVER_CLAIM", status: 409 };
-        if (idem.attempt !== attempt) return { error: "LEASE_CONFLICT", status: 409 };
-        if (idem.claimRequestId !== claimRequestId) return { error: "INVALID_CLAIM_REQUEST", status: 403 };
-        if (idem.claimEpoch !== expectedClaimEpoch) return { error: "CLAIM_EPOCH_CONFLICT", status: 409 };
-        if (idem.executionStartedAt !== null && idem.executionStartedAt !== undefined) {
-          return { error: "EXECUTION_ALREADY_STARTED", status: 409 };
-        }
-        if (idem.claimedBy !== workerId) return { error: "CLAIM_OWNED_BY_ANOTHER_WORKER", status: 403 };
-        const lease = this.ctx.storage.sql.exec(
-          `SELECT workerId, leaseToken, attempt, leaseExpiresAt, executionDeadline FROM coordinator_leases WHERE taskId=?`, taskId,
-        ).toArray()[0];
-        if (!lease) return { error: "LEASE_NOT_FOUND", status: 409 };
-        if (lease.workerId !== workerId) return { error: "LEASE_OWNED_BY_ANOTHER_WORKER", status: 403 };
-        if (lease.leaseToken !== leaseToken || lease.attempt !== attempt) return { error: "LEASE_CONFLICT", status: 409 };
-        if (lease.leaseExpiresAt <= now) return { error: "LEASE_EXPIRED", status: 409 };
-        const executionDeadline = idem.executionDeadline || lease.executionDeadline;
-        if (!Number.isInteger(executionDeadline) || executionDeadline <= now) {
-          return { error: "EXECUTION_DEADLINE_EXCEEDED", status: 409 };
-        }
-        const claimToken = crypto.randomUUID();
-        const claimEpoch = expectedClaimEpoch + 1;
-        const claimExpiresAt = Math.min(now + CLAIM_MS, executionDeadline);
-        const updated = this.ctx.storage.sql.exec(
-          `UPDATE idempotency_keys SET claimToken=?, claimEpoch=?, claimExpiresAt=?, claimedBy=?
-           WHERE scope=? AND operation=? AND key=? AND taskId=? AND status='claimed' AND attempt=?
-             AND claimRequestId=? AND claimEpoch=? AND executionStartedAt IS NULL AND claimedBy=?
-             AND EXISTS (SELECT 1 FROM coordinator_leases l WHERE l.taskId=idempotency_keys.taskId
-               AND l.workerId=? AND l.leaseToken=? AND l.attempt=? AND l.leaseExpiresAt>?)
-           RETURNING taskId`,
-          claimToken, claimEpoch, claimExpiresAt, workerId,
-          scope, operation, key, taskId, attempt, claimRequestId, expectedClaimEpoch, workerId,
-          workerId, leaseToken, attempt, now,
-        ).toArray();
-        if (updated.length !== 1) return { error: "CLAIM_EPOCH_CONFLICT", status: 409 };
-        return { ok: true, data: { status: "claimed", claimToken, claimExpiresAt, claimRequestId, claimEpoch, executionDeadline } };
+      result = this.prepareExecutionTransition({
+        mode: "recover", scope, operation, key, taskId, workerId, leaseToken,
+        attempt, claimRequestId: expectedClaimRequestId, expectedClaimEpoch,
       });
     } catch (err) {
       return this.handleError(err, { scope, operation, taskId });
@@ -575,7 +660,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
       return apiError(result.error, result.status);
     }
     await this.scheduleAlarm();
-    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, data: result.data }), { headers: { "Content-Type": "application/json" } });
   }
 
   async handleHeartbeat(payload) {
@@ -672,19 +757,23 @@ export class ThreeDrotsCoordinator extends DurableObject {
         if (idem.claimEpoch !== claimEpoch) return { error: "INVALID_CLAIM_EPOCH", status: 403 };
         if (idem.claimedBy !== workerId) return { error: "CLAIM_OWNED_BY_ANOTHER_WORKER", status: 403 };
         const executionDeadline = idem.executionDeadline;
-        if (idem.executionStartedAt) {
-          return {
-            ok: true, cached: true,
-            data: { status: "claimed", executionStartedAt: idem.executionStartedAt, claimEpoch, executionDeadline },
-          };
-        }
-        if (!Number.isInteger(idem.claimExpiresAt) || idem.claimExpiresAt <= now) return { error: "CLAIM_EXPIRED", status: 409 };
         const lease = this.ctx.storage.sql.exec(
           `SELECT workerId, leaseToken, attempt, leaseExpiresAt FROM coordinator_leases WHERE taskId=?`, taskId,
         ).toArray()[0];
         if (!lease) return { error: "LEASE_NOT_FOUND", status: 409 };
         if (lease.workerId !== workerId) return { error: "LEASE_OWNED_BY_ANOTHER_WORKER", status: 403 };
         if (lease.leaseToken !== leaseToken || lease.attempt !== attempt) return { error: "LEASE_CONFLICT", status: 409 };
+        if (idem.executionStartedAt) {
+          // State report only: alreadyStarted is not permission to rerun.
+          return {
+            ok: true, cached: true,
+            data: {
+              status: "claimed", alreadyStarted: true,
+              executionStartedAt: idem.executionStartedAt, claimEpoch, executionDeadline,
+            },
+          };
+        }
+        if (!Number.isInteger(idem.claimExpiresAt) || idem.claimExpiresAt <= now) return { error: "CLAIM_EXPIRED", status: 409 };
         if (lease.leaseExpiresAt <= now) return { error: "LEASE_EXPIRED", status: 409 };
         if (!Number.isInteger(executionDeadline) || executionDeadline <= now) {
           return { error: "EXECUTION_DEADLINE_EXCEEDED", status: 409 };
@@ -700,7 +789,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
           workerId, leaseToken, attempt, now,
         ).toArray();
         if (updated.length !== 1) return { error: "EXECUTION_START_CONFLICT", status: 409 };
-        return { ok: true, data: { status: "claimed", executionStartedAt: now, claimEpoch, executionDeadline } };
+        return { ok: true, data: { status: "claimed", alreadyStarted: false, executionStartedAt: now, claimEpoch, executionDeadline } };
       });
     } catch (err) {
       return this.handleError(err, { scope, operation, taskId });
@@ -1045,11 +1134,11 @@ export class ThreeDrotsCoordinator extends DurableObject {
        WHERE i.status IN ('processing','claimed')
          AND i.executionStartedAt IS NULL
          AND i.executionDeadline > ?
-         AND (l.taskId IS NULL OR l.leaseExpiresAt <= ? OR i.status='processing' AND l.leaseExpiresAt <= ?
+         AND (l.taskId IS NULL OR l.leaseExpiresAt <= ?
               OR i.status='claimed' AND (i.claimExpiresAt IS NULL OR i.claimExpiresAt <= ?))
        ORDER BY i.executionDeadline ASC
        LIMIT 10`,
-      now, now, now, now,
+      now, now, now,
     ).toArray();
 
     for (const row of rows) {
@@ -1060,72 +1149,76 @@ export class ThreeDrotsCoordinator extends DurableObject {
         normalizedText: row.normalizedText,
         modelRoute: row.modelRoute,
       };
-      let prepared = null;
       try {
-        prepared = this.ctx.storage.transactionSync(() => {
-          const current = this.ctx.storage.sql.exec(
-            `SELECT status, attempt, claimEpoch, claimRequestId, executionStartedAt, executionDeadline, claimExpiresAt
-             FROM idempotency_keys WHERE scope=? AND operation=? AND key=? AND taskId=?`,
-            row.scope, row.operation, row.key, row.taskId,
-          ).toArray()[0];
-          if (!current || current.executionStartedAt || !["processing", "claimed"].includes(current.status)) return null;
-          if (!Number.isInteger(current.executionDeadline) || current.executionDeadline <= now) return null;
-          const lease = this.ctx.storage.sql.exec(
-            `SELECT leaseExpiresAt FROM coordinator_leases WHERE taskId=?`, row.taskId,
-          ).toArray()[0];
-          const due = !lease || lease.leaseExpiresAt <= now ||
-            (current.status === "claimed" && (!Number.isInteger(current.claimExpiresAt) || current.claimExpiresAt <= now));
-          if (!due) return null;
-
-          const leaseToken = crypto.randomUUID();
-          const claimToken = crypto.randomUUID();
-          const claimEpoch = (current.claimEpoch || 0) + 1;
-          const claimRequestId = current.claimRequestId || claimRequestIdFor(row.taskId, current.attempt);
-          const leaseExpiresAt = Math.min(now + LEASE_MS, current.executionDeadline);
-          const claimExpiresAt = Math.min(now + CLAIM_MS, current.executionDeadline);
-          this.ctx.storage.sql.exec(
-            `INSERT INTO coordinator_leases (taskId, workerId, leaseToken, attempt, leaseExpiresAt, executionDeadline)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(taskId) DO UPDATE SET workerId=excluded.workerId, leaseToken=excluded.leaseToken,
-               attempt=excluded.attempt, leaseExpiresAt=excluded.leaseExpiresAt, executionDeadline=excluded.executionDeadline`,
-            row.taskId, ALARM_EXECUTOR_ID, leaseToken, current.attempt, leaseExpiresAt, current.executionDeadline,
-          );
-          const updated = this.ctx.storage.sql.exec(
-            `UPDATE idempotency_keys SET status='claimed', claimToken=?, claimedBy=?, claimExpiresAt=?,
-               claimRequestId=?, claimEpoch=?
-             WHERE scope=? AND operation=? AND key=? AND taskId=? AND status IN ('processing','claimed')
-               AND executionStartedAt IS NULL AND claimEpoch=?
-             RETURNING taskId`,
-            claimToken, ALARM_EXECUTOR_ID, claimExpiresAt, claimRequestId, claimEpoch,
-            row.scope, row.operation, row.key, row.taskId, current.claimEpoch || 0,
-          ).toArray();
-          if (updated.length !== 1) return null;
-          return {
-            leaseToken, claimToken, claimEpoch, claimRequestId,
-            attempt: current.attempt, executionDeadline: current.executionDeadline,
-          };
+        const claimRequestId = await claimRequestIdFor(row.taskId, row.attempt);
+        await runPreparedExecution({
+          payload,
+          prepare: async () => {
+            const transition = this.prepareExecutionTransition({
+              mode: "alarm",
+              scope: row.scope,
+              operation: row.operation,
+              key: row.key,
+              taskId: row.taskId,
+              workerId: ALARM_EXECUTOR_ID,
+              attempt: row.attempt,
+              claimRequestId,
+              expectedClaimEpoch: row.claimEpoch || 0,
+              now,
+            });
+            if (transition.error) {
+              const error = new Error(transition.error);
+              error.code = transition.error;
+              throw error;
+            }
+            const prepared = transition.prepared;
+            const started = await this.handleStartExecution({
+              scope: row.scope, operation: row.operation, key: row.key, taskId: row.taskId,
+              workerId: ALARM_EXECUTOR_ID, leaseToken: prepared.leaseToken,
+              claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, attempt: prepared.attempt,
+            });
+            const startedBody = await started.json();
+            if (!started.ok || startedBody.data?.alreadyStarted) {
+              const error = new Error(startedBody.error?.code || "EXECUTION_ALREADY_STARTED");
+              error.code = startedBody.error?.code || "EXECUTION_ALREADY_STARTED";
+              throw error;
+            }
+            return prepared;
+          },
+          heartbeat: async (prepared) => {
+            const beat = await this.handleHeartbeat({
+              scope: row.scope, operation: row.operation, key: row.key, taskId: row.taskId,
+              workerId: ALARM_EXECUTOR_ID, leaseToken: prepared.leaseToken,
+              claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, attempt: prepared.attempt,
+            });
+            if (!beat.ok) {
+              const body = await beat.json().catch(() => null);
+              const error = new Error(body?.error?.code || "HEARTBEAT_FAILED");
+              error.code = body?.error?.code || "HEARTBEAT_FAILED";
+              throw error;
+            }
+            return beat;
+          },
+          finalize: async (prepared, reply) => {
+            const committed = await this.handleCommitResult({
+              scope: row.scope, operation: row.operation, key: row.key, requestHash: row.requestHash,
+              responseData: { chatId: row.chatId, updateId: row.updateId, text: reply },
+              taskId: row.taskId, leaseToken: prepared.leaseToken, attempt: prepared.attempt,
+              claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, workerId: ALARM_EXECUTOR_ID,
+              historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: reply },
+              botScope: "telegram", updateId: row.updateId,
+            });
+            if (!committed.ok) {
+              const body = await committed.json().catch(() => null);
+              const error = new Error(body?.error?.code || "ALARM_RECOVERY_COMMIT_FAILED");
+              error.code = body?.error?.code || "ALARM_RECOVERY_COMMIT_FAILED";
+              throw error;
+            }
+            return committed;
+          },
         });
-        if (!prepared) continue;
-
-        const started = await this.handleStartExecution({
-          scope: row.scope, operation: row.operation, key: row.key, taskId: row.taskId,
-          workerId: ALARM_EXECUTOR_ID, leaseToken: prepared.leaseToken,
-          claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, attempt: prepared.attempt,
-        });
-        if (!started.ok) continue;
-        const reply = await executeTask(payload);
-        const committed = await this.handleCommitResult({
-          scope: row.scope, operation: row.operation, key: row.key, requestHash: row.requestHash,
-          responseData: { chatId: row.chatId, updateId: row.updateId, text: reply },
-          taskId: row.taskId, leaseToken: prepared.leaseToken, attempt: prepared.attempt,
-          claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, workerId: ALARM_EXECUTOR_ID,
-          historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: reply },
-          botScope: "telegram", updateId: row.updateId,
-        });
-        if (!committed.ok) {
-          this.safeLog("ALARM_RECOVERY_COMMIT_FAILED", { scope: row.scope, operation: row.operation, taskId: row.taskId });
-        }
       } catch (err) {
+        if (["EXECUTION_NOT_DUE", "CLAIM_EPOCH_CONFLICT", "EXECUTION_ALREADY_STARTED"].includes(err?.code)) continue;
         this.safeLog("ALARM_RECOVERY_FAILED", {
           scope: row.scope, operation: row.operation, taskId: row.taskId,
           error: typeof err?.message === "string" ? err.message : "unknown",

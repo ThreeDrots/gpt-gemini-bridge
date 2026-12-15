@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
 import worker from "../src/worker.js";
+import { runMigrations } from "../src/ThreeDrotsCoordinator.js";
+import { MIGRATIONS } from "../src/migrations.js";
+import { runPreparedExecution } from "../src/executor.js";
 import {
   acceptTask,
   claimExecution,
@@ -10,6 +13,7 @@ import {
   commitResult,
   getRecoveryState,
   retirePayload,
+  getStatus,
 } from "../coordinator/client.js";
 
 const INTERNAL = { Authorization: "Bearer test_secret" };
@@ -152,7 +156,9 @@ describe("Three Drots V8 slice 1", () => {
       taskId: payload.taskId, workerId: payload.workerId, leaseToken: accepted.leaseToken,
       claimToken: winner.claimToken, claimEpoch: winner.claimEpoch, attempt: 1,
     });
+    expect(started.body.data.alreadyStarted).toBe(false);
     expect(startedAgain.res.status).toBe(200);
+    expect(startedAgain.body.data.alreadyStarted).toBe(true);
     expect(startedAgain.body.data.executionStartedAt).toBe(started.body.data.executionStartedAt);
 
     const committed = await post(stub, "commitResult", {
@@ -307,9 +313,153 @@ describe("Three Drots V8 slice 1", () => {
       claimRequestId: "r1", claimEpoch: 2, executionDeadline: 999,
     }), {})).resolves.toMatchObject({ claimEpoch: 2 });
     await expect(startExecution(envWith({
+      status: "claimed", alreadyStarted: false, executionStartedAt: 123, claimEpoch: 1, executionDeadline: 999,
+    }), {})).resolves.toMatchObject({ executionStartedAt: 123, alreadyStarted: false });
+    await expect(startExecution(envWith({
       status: "claimed", executionStartedAt: 123, claimEpoch: 1, executionDeadline: 999,
-    }), {})).resolves.toMatchObject({ executionStartedAt: 123 });
+    }), {})).rejects.toMatchObject({ code: "INVALID_COORDINATOR_RESPONSE", details: "data.alreadyStarted" });
+    await expect(acceptTask(envWith({
+      status: "processing", taskId: "t1", leaseToken: "lt", attempt: 1,
+      leaseExpiresAt: 123, executionDeadline: 999, claimEpoch: 0, executionStartedAt: null,
+    }), {})).rejects.toMatchObject({ code: "INVALID_COORDINATOR_RESPONSE", details: "data.status" });
+    await expect(heartbeat(envWith({
+      status: "accepted", leaseExpiresAt: 123, claimExpiresAt: 123, executionDeadline: 999,
+    }), {})).rejects.toMatchObject({ code: "INVALID_COORDINATOR_RESPONSE", details: "data.status" });
+    await expect(getStatus(envWith({ status: "accepted", responseData: null }), { scope: "s", operation: "o", key: "k" }))
+      .rejects.toMatchObject({ code: "INVALID_COORDINATOR_RESPONSE", details: "data.status" });
   });
+
+  it("claimExecution fallback and supplied claimRequestId use the SHA-256 formula", async () => {
+    const stub = stubFor("claim-request-hash");
+    const payload = await acceptPayload({ updateId: 8010 });
+    const accepted = await post(stub, "acceptTask", payload);
+    expect(accepted.res.status).toBe(200);
+    const expected = await sha256(`${payload.taskId}:1:claim-v1`);
+    const claimed = await post(stub, "claimExecution", {
+      scope: payload.scope, operation: payload.operation, key: payload.key,
+      workerId: payload.workerId, leaseToken: accepted.body.data.leaseToken,
+    });
+    expect(claimed.res.status).toBe(200);
+    expect(claimed.body.data.claimRequestId).toBe(expected);
+    expect(claimed.body.data.claimRequestId).toMatch(/^[0-9a-f]{64}$/);
+
+    const payload2 = await acceptPayload({ updateId: 8011 });
+    const accepted2 = await post(stub, "acceptTask", payload2);
+    const wrong = await post(stub, "claimExecution", {
+      scope: payload2.scope, operation: payload2.operation, key: payload2.key,
+      workerId: payload2.workerId, leaseToken: accepted2.body.data.leaseToken,
+      claimRequestId: `${payload2.taskId}:1:claim-v1`,
+    });
+    expect(wrong.res.status).toBe(403);
+    expect(wrong.body.error.code).toBe("INVALID_CLAIM_REQUEST");
+  });
+
+  it("executor heartbeats during execution, clears timer, and does not finalize after heartbeat failure", async () => {
+    let beats = 0;
+    const result = await runPreparedExecution({
+      payload: { operation: "telegram_message", modelRoute: "placeholder", normalizedText: "slow" },
+      prepare: async () => ({ claimEpoch: 1 }),
+      execute: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return "slow reply";
+      },
+      heartbeat: async () => { beats += 1; },
+      heartbeatIntervalMs: 5,
+      finalize: async () => ({ ok: true }),
+    });
+    expect(result.reply).toBe("slow reply");
+    expect(beats).toBeGreaterThanOrEqual(2);
+    const beatsAtFinish = beats;
+    await new Promise((resolve) => setTimeout(resolve, 12));
+    expect(beats).toBe(beatsAtFinish);
+
+    let finalized = false;
+    await expect(runPreparedExecution({
+      payload: { operation: "telegram_message", modelRoute: "placeholder", normalizedText: "slow" },
+      prepare: async () => ({ claimEpoch: 1 }),
+      execute: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return "slow reply";
+      },
+      heartbeat: async () => { throw Object.assign(new Error("stale"), { code: "INVALID_CLAIM_EPOCH" }); },
+      heartbeatIntervalMs: 1,
+      finalize: async () => { finalized = true; },
+    })).rejects.toMatchObject({ code: "INVALID_CLAIM_EPOCH" });
+    expect(finalized).toBe(false);
+  });
+
+  it("migrates a populated V7 database to V8 and restart is idempotent", async () => {
+    const stub = stubFor("migration-v7-v8");
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      const objects = sql.exec(
+        `SELECT type, name FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' AND type IN ('trigger','table') ORDER BY type DESC, name`,
+      ).toArray();
+      for (const object of objects) {
+        sql.exec(`DROP ${object.type === "trigger" ? "TRIGGER" : "TABLE"} IF EXISTS "${object.name}"`);
+      }
+
+      const now = Date.now();
+      runMigrations(sql, MIGRATIONS.slice(0, 7), now);
+      sql.exec(
+        `INSERT INTO idempotency_keys
+           (scope, operation, key, taskId, requestHash, responseData, status, expiresAt, createdAt,
+            attempt, claimToken, claimedBy, claimExpiresAt, unknownSince, unknownExpiresAt, terminalContext)
+         VALUES
+           ('telegram:123','telegram_message','7001','telegram_7001','hash-processing',NULL,'processing',?,?,1,NULL,NULL,NULL,NULL,NULL,NULL),
+           ('telegram:123','telegram_message','7002','telegram_7002','hash-claimed',NULL,'claimed',?,?,1,'claim-7002','telegram-worker-v1',?,NULL,NULL,NULL),
+           ('telegram:123','telegram_message','7003','telegram_7003','hash-completed','{"text":"done"}','completed',?,?,1,NULL,NULL,NULL,NULL,NULL,'{}')`,
+        now + 86400000, now, now + 86400000, now, now + 60000, now + 86400000, now,
+      );
+      sql.exec(
+        `INSERT INTO coordinator_leases (taskId, workerId, leaseToken, attempt, leaseExpiresAt)
+         VALUES
+           ('telegram_7001','telegram-worker-v1','lease-7001',1,?),
+           ('telegram_7002','telegram-worker-v1','lease-7002',1,?)`,
+        now + 60000, now + 60000,
+      );
+      sql.exec(
+        `INSERT INTO update_dedup
+           (botScope, updateId, chatId, status, outcome, leaseToken, attempt, leaseExpiresAt, updatedAt, retiredAt)
+         VALUES
+           ('telegram',7001,'123','processing','pending','',1,0,?,NULL),
+           ('telegram',7002,'123','processing','pending','',1,0,?,NULL),
+           ('telegram',7003,'123','completed','applied','',1,0,?,NULL),
+           ('telegram',7004,'123','retired','applied','',1,0,?,?)`,
+        now, now, now, now, now,
+      );
+
+      runMigrations(sql, MIGRATIONS, now + 1000);
+      runMigrations(sql, MIGRATIONS, now + 2000);
+
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(8);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(8);
+      expect(sql.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='update_dedup'`).toArray()).toHaveLength(0);
+      const inbound = sql.exec(
+        `SELECT updateId, taskId, requestHash, status FROM inbound_updates ORDER BY updateId`,
+      ).toArray();
+      expect(inbound).toEqual([
+        { updateId: 7001, taskId: "telegram_7001", requestHash: "hash-processing", status: "processing" },
+        { updateId: 7002, taskId: "telegram_7002", requestHash: "hash-claimed", status: "processing" },
+        { updateId: 7003, taskId: "telegram_7003", requestHash: "hash-completed", status: "completed" },
+        { updateId: 7004, taskId: null, requestHash: null, status: "retired" },
+      ]);
+      const tasks = sql.exec(
+        `SELECT taskId, status, claimEpoch, executionStartedAt, executionDeadline
+         FROM idempotency_keys ORDER BY taskId`,
+      ).toArray();
+      expect(tasks.map((row) => row.status)).toEqual(["processing", "claimed", "completed"]);
+      expect(tasks[0].claimEpoch).toBe(0);
+      expect(tasks[0].executionStartedAt).toBeNull();
+      expect(tasks[0].executionDeadline).toBe(now + 300000);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM coordinator_leases`).one().n).toBe(2);
+      expect(sql.exec(`SELECT executionDeadline FROM coordinator_leases WHERE taskId='telegram_7001'`).one().executionDeadline)
+        .toBe(now + 300000);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM task_payloads`).one().n).toBe(0);
+    });
+  });
+
 });
 
 describe("Three Drots V8 webhook integration", () => {

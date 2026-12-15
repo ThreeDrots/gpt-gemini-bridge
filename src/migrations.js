@@ -144,8 +144,13 @@ export const MIGRATIONS = [
       if (legacyDedup) {
         sql.exec(`INSERT OR IGNORE INTO inbound_updates
           (botScope, updateId, chatId, taskId, requestHash, status, outcome, leaseToken, attempt, leaseExpiresAt, createdAt, updatedAt, retiredAt)
-          SELECT botScope, updateId, chatId, NULL, NULL, status, outcome, leaseToken, attempt, leaseExpiresAt, updatedAt, updatedAt, retiredAt
-          FROM update_dedup`);
+          SELECT d.botScope, d.updateId, d.chatId, i.taskId, i.requestHash, d.status, d.outcome,
+                 d.leaseToken, d.attempt, d.leaseExpiresAt, d.updatedAt, d.updatedAt, d.retiredAt
+          FROM update_dedup d
+          LEFT JOIN idempotency_keys i
+            ON i.key = CAST(d.updateId AS TEXT)
+           AND i.scope = 'telegram:' || d.chatId
+           AND i.operation IN ('telegram_message', 'telegram_start')`);
         sql.exec(`DROP TABLE update_dedup;`);
       }
       sql.exec(`CREATE INDEX IF NOT EXISTS idx_inbound_status_updated ON inbound_updates(status, updatedAt);`);

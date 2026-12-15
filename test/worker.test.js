@@ -5,12 +5,13 @@ vi.mock("../coordinator/client.js", () => ({
   acceptTask: vi.fn(),
   claimExecution: vi.fn(),
   recoverClaim: vi.fn(),
+  heartbeat: vi.fn(),
   startExecution: vi.fn(),
   commitResult: vi.fn(),
   getStatus: vi.fn(),
 }));
 
-import { acceptTask, claimExecution, recoverClaim, startExecution, commitResult, getStatus } from "../coordinator/client.js";
+import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, getStatus } from "../coordinator/client.js";
 
 describe("Telegram Worker V2 (with Coordinator)", () => {
   const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token", TELEGRAM_ALLOWED_USER_IDS: "123" };
@@ -19,7 +20,8 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
-    startExecution.mockResolvedValue({ status: "claimed", executionStartedAt: Date.now(), claimEpoch: 1, executionDeadline: Date.now() + 300000 });
+    startExecution.mockResolvedValue({ status: "claimed", alreadyStarted: false, executionStartedAt: Date.now(), claimEpoch: 1, executionDeadline: Date.now() + 300000 });
+    heartbeat.mockResolvedValue({ status: "claimed", leaseExpiresAt: Date.now() + 60000, claimExpiresAt: Date.now() + 60000, executionDeadline: Date.now() + 300000 });
     recoverClaim.mockResolvedValue({ status: "claimed", claimToken: "ct2", claimExpiresAt: Date.now() + 60000, claimRequestId: "r1", claimEpoch: 2, executionDeadline: Date.now() + 300000 });
   });
 

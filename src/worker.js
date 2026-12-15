@@ -2,12 +2,13 @@ import {
   acceptTask,
   claimExecution,
   recoverClaim,
+  heartbeat,
   startExecution,
   commitResult,
   getStatus,
 } from "../coordinator/client.js";
 import { ThreeDrotsCoordinator } from "./ThreeDrotsCoordinator.js";
-import { runPreparedExecution } from "./executor.js";
+import { runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from "./executor.js";
 
 export { ThreeDrotsCoordinator };
 
@@ -156,7 +157,7 @@ async function processMessage(message, updateId, env) {
             });
           }
         }
-        await startExecution(env, {
+        const started = await startExecution(env, {
           scope,
           operation,
           key,
@@ -167,8 +168,25 @@ async function processMessage(message, updateId, env) {
           claimEpoch: claim.claimEpoch,
           attempt: task.attempt,
         });
+        if (started.alreadyStarted) {
+          const error = new Error("Execution already started");
+          error.code = "EXECUTION_ALREADY_STARTED";
+          throw error;
+        }
         return claim;
       },
+      heartbeat: async (claim) => heartbeat(env, {
+        scope,
+        operation,
+        key,
+        taskId: task.taskId,
+        workerId: WORKER_ID,
+        leaseToken: task.leaseToken,
+        claimToken: claim.claimToken,
+        claimEpoch: claim.claimEpoch,
+        attempt: task.attempt,
+      }),
+      heartbeatIntervalMs: Number(env.EXECUTION_HEARTBEAT_INTERVAL_MS) || DEFAULT_HEARTBEAT_INTERVAL_MS,
       finalize: async (claim, replyText) => commitResult(env, {
         scope,
         operation,

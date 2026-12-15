@@ -59,19 +59,25 @@ token and increments `claimEpoch`; the old token/epoch cannot commit.
 
 Extends lease and claim only when worker, lease token, claim token, claim
 epoch, attempt, state, and unexpired claim all match. Extension is capped by
-the immutable `executionDeadline`. Success data returns `status`,
-`leaseExpiresAt`, `claimExpiresAt`, and `executionDeadline`.
+the immutable `executionDeadline`. Success data returns `status` (exactly
+`claimed`), `leaseExpiresAt`, `claimExpiresAt`, and `executionDeadline`.
+The Worker sends heartbeat every 20 seconds during execution and stops
+before finalize if heartbeat fails; commit fencing remains authoritative.
 
 ### `startExecution`
 
-One-time atomic marker recorded before any external model call. A repeat with
-the same claim token/epoch returns the existing `executionStartedAt`. After
-this marker there is no automatic retry: expiry leads to `unknown`/reconcile,
-never back to accepted by timer.
+One-time atomic marker recorded before any external model call. The first
+call returns `alreadyStarted: false`; a repeat with the same fencing identity
+returns `alreadyStarted: true` and the existing `executionStartedAt`. A
+repeat is a state report, not permission to rerun the external call, and the
+Worker must not execute when `alreadyStarted` is true. After this marker
+there is no automatic retry: expiry leads to `unknown`/reconcile, never back
+to accepted by timer.
 
 ### `getRecoveryState`
 
-Returns task status, recovery classification, attempt, claim epoch, lease/claim
+Returns task status (one of `accepted`, `claimed`, `completed`, `failed`,
+`unknown`), recovery classification, attempt, claim epoch, lease/claim
 expiry, `executionStartedAt`, `executionDeadline`, and payload presence.
 
 ### `retirePayload`
@@ -88,7 +94,7 @@ return the same stored object as a cached success.
 
 Success data:
 
-- `status`: one of `accepted`, `processing`, `claimed`, `completed`, `failed`, `unknown`
+- `status`: one of `processing`, `claimed`, `completed`, `failed`, `unknown`
 - `responseData`: object or `null`
 
 ## Errors and timeout
