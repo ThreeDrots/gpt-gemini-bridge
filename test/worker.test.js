@@ -12,18 +12,23 @@ vi.mock("../coordinator/client.js", () => ({
   markDelivered: vi.fn(),
   markDeliveryFailed: vi.fn(),
   getStatus: vi.fn(),
+  getJournalContext: vi.fn(),
+  reserveModelQuota: vi.fn(),
 }));
 
-import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, claimDelivery, markDelivered, markDeliveryFailed, getStatus } from "../coordinator/client.js";
+import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, claimDelivery, markDelivered, markDeliveryFailed, getStatus, getJournalContext } from "../coordinator/client.js";
 
 describe("Telegram Worker V2 (with Coordinator)", () => {
-  const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token", TELEGRAM_ALLOWED_USER_IDS: "123" };
+  const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token", TELEGRAM_ALLOWED_USER_IDS: "123", QWEN_API_KEY: "test-qwen-key" };
   const validHeaders = { "X-Telegram-Bot-Api-Secret-Token": "test_secret", "Content-Type": "application/json" };
 
   beforeEach(() => {
     vi.resetAllMocks();
-    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) });
-    claimDelivery.mockResolvedValue({ status: "sending", claimed: true, deliveryId: "delivery_1", taskId: "t1", chatId: "123", text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы.", attemptCount: 1, deliveryEpoch: 1, claimToken: "dct", claimExpiresAt: Date.now() + 30000, previousOutcomeUnknown: false });
+    global.fetch = vi.fn(async (url) => String(url).includes("api.telegram.org")
+      ? { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) }
+      : { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "ответ воркера" } }] }) });
+    getJournalContext.mockResolvedValue({ chatId: "123", entries: [], contextText: "", truncated: false });
+    claimDelivery.mockResolvedValue({ status: "sending", claimed: true, deliveryId: "delivery_1", taskId: "t1", chatId: "123", text: "Three Drots на связи!", attemptCount: 1, deliveryEpoch: 1, claimToken: "dct", claimExpiresAt: Date.now() + 30000, previousOutcomeUnknown: false });
     markDelivered.mockResolvedValue({ status: "delivered", deliveryId: "delivery_1", deliveryEpoch: 1, deliveredAt: Date.now() });
     markDeliveryFailed.mockResolvedValue({ status: "delivery_unknown", deliveryId: "delivery_1", deliveryEpoch: 1, nextAttemptAt: Date.now() + 5000 });
     startExecution.mockResolvedValue({ status: "claimed", alreadyStarted: false, executionStartedAt: Date.now(), claimEpoch: 1, executionDeadline: Date.now() + 300000 });
@@ -40,7 +45,7 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
   it("2. Команда /start идёт через координатор и отправляет приветствие", async () => {
     acceptTask.mockResolvedValue({ status: "accepted", taskId: "telegram_1", leaseToken: "lt", attempt: 1, leaseExpiresAt: Date.now() + 60000, executionDeadline: Date.now() + 300000, claimEpoch: 0, executionStartedAt: null });
     claimExecution.mockResolvedValue({ status: "claimed", claimToken: "ct", claimExpiresAt: Date.now() + 60000, claimRequestId: "r1", claimEpoch: 1, executionDeadline: Date.now() + 300000 });
-    commitResult.mockResolvedValue({ chatId: "123", updateId: 1, text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы." });
+    commitResult.mockResolvedValue({ chatId: "123", updateId: 1, text: "Three Drots на связи!" });
 
     const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { from: { id: 123 }, text: "/start", chat: { id: 123 } } }) });
     const res = await worker.fetch(req, env);
@@ -59,7 +64,7 @@ describe("Telegram Worker V2 (with Coordinator)", () => {
     acceptTask.mockRejectedValue({ code: "INVALID_STATE_COMPLETED" });
     getStatus.mockResolvedValue({
       status: "completed",
-      responseData: { text: "Three Drots на связи! 🥔\n\nПока я умею принимать сообщения и сохранять ответы." },
+      responseData: { text: "Three Drots на связи!" },
     });
 
     const req = new Request("https://example.com/webhook", { method: "POST", headers: validHeaders, body: JSON.stringify({ update_id: 1, message: { from: { id: 123 }, text: "/start", chat: { id: 123 } } }) });

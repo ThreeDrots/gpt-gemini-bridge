@@ -389,7 +389,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
         idem: sql.exec(`SELECT * FROM idempotency_keys ORDER BY key`).toArray(),
         tombstones: sql.exec(`SELECT * FROM idempotency_tombstones ORDER BY key`).toArray(),
         inbound: sql.exec(`SELECT * FROM inbound_updates ORDER BY updateId`).toArray(),
-        payloads: sql.exec(`SELECT * FROM task_payloads ORDER BY taskId`).toArray(),
+        payloads: sql.exec(`SELECT taskId, scope, operation, key, chatId, updateId, normalizedText, modelRoute, requestHash, payloadVersion, contractVersion, createdAt, payloadExpiresAt, terminalAt FROM task_payloads ORDER BY taskId`).toArray(),
         leases: sql.exec(`SELECT * FROM coordinator_leases ORDER BY taskId`).toArray(),
         history: sql.exec(`SELECT * FROM chat_history ORDER BY id`).toArray(),
         notes: sql.exec(`SELECT * FROM project_notes ORDER BY id`).toArray(),
@@ -401,7 +401,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       expect(before.tombstones.map((r) => r.sourceStatus)).toEqual(["unknown", "completed", "failed"]);
 
       runMigrations(sql, MIGRATIONS, now + 1000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
       // All pre-existing values survive the table rebuilds byte for byte.
       expect(snapshot()).toEqual(before);
       // Legacy completed is not backfilled into invented deliveries.
@@ -421,7 +421,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       // Rerunning the full migration set changes nothing.
       runMigrations(sql, MIGRATIONS, now + 2000);
       runMigrations(sql, MIGRATIONS, now + 3000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(9);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
       expect(snapshot()).toEqual(before);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM migration_audit WHERE migrationVersion=9`).one().n).toBe(1);
@@ -465,7 +465,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
     const envT = { TELEGRAM_BOT_TOKEN: "test_token" };
     const respond = (status, body) => async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(200, { ok: true, result: { message_id: 5 } }) }))
-      .resolves.toEqual({ messageId: 5 });
+      .resolves.toEqual({ messageId: 5, messageIds: [5], chunkCount: 1 });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(429, { ok: false, error_code: 429, parameters: { retry_after: 7 } }) }))
       .rejects.toMatchObject({ outcome: "definite_failure", errorCode: "TELEGRAM_HTTP_429", retryAfterMs: 7000 });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(403, { ok: false, error_code: 403 }) }))

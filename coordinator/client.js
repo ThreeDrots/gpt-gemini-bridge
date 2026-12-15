@@ -113,6 +113,18 @@ function validateData(endpoint, data, status) {
     if (!GET_STATUS_STATUSES.has(data.taskStatus)) throw invalidResponse(status, "data.taskStatus");
     if (!(data.delivery === null || isRecord(data.delivery))) throw invalidResponse(status, "data.delivery");
     if (isRecord(data.delivery) && !DELIVERY_STATUSES.has(data.delivery.status)) throw invalidResponse(status, "data.delivery.status");
+  } else if (endpoint === "getJournalContext") {
+    if (!isNonEmptyString(data.chatId)) throw invalidResponse(status, "data.chatId");
+    if (!Array.isArray(data.entries) || data.entries.some((entry) => typeof entry !== "string")) throw invalidResponse(status, "data.entries");
+    if (typeof data.contextText !== "string") throw invalidResponse(status, "data.contextText");
+    if (typeof data.truncated !== "boolean") throw invalidResponse(status, "data.truncated");
+  } else if (endpoint === "reserveModelQuota") {
+    if (typeof data.allowed !== "boolean") throw invalidResponse(status, "data.allowed");
+    if (!isNonEmptyString(data.provider)) throw invalidResponse(status, "data.provider");
+    if (!isNonEmptyString(data.quotaDate)) throw invalidResponse(status, "data.quotaDate");
+    if (!Number.isInteger(data.used) || data.used < 0) throw invalidResponse(status, "data.used");
+    if (!Number.isInteger(data.limit) || data.limit < 0) throw invalidResponse(status, "data.limit");
+    if (!Number.isInteger(data.remaining) || data.remaining < 0) throw invalidResponse(status, "data.remaining");
   } else if (endpoint === "getStatus") {
     if (!GET_STATUS_STATUSES.has(data.status)) throw invalidResponse(status, "data.status");
     if (!("responseData" in data) || (data.responseData !== null && !isRecord(data.responseData))) {
@@ -276,4 +288,13 @@ export async function markDeliveryFailed(env, payload, options) {
 export async function getDeliveryState(env, { scope, operation, key }, options) {
   const query = new URLSearchParams({ scope, operation, key });
   return coordinatorRequest(env, "getDeliveryState", { method: "GET", query, options });
+}
+
+export async function getJournalContext(env, { chatId }, options) {
+  const query = new URLSearchParams({ chatId });
+  return coordinatorRequest(env, "getJournalContext", { method: "GET", query, options });
+}
+
+export async function reserveModelQuota(env, payload, options) {
+  return coordinatorRequest(env, "reserveModelQuota", { payload, options });
 }

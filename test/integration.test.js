@@ -12,6 +12,7 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
     INTERNAL_SECRET: "test_secret",
     RECONCILE_SECRET: "test_reconcile_secret",
     TELEGRAM_ALLOWED_USER_IDS: "123456",
+    QWEN_API_KEY: "test-qwen-key",
   };
 
   const validHeaders = {
@@ -21,6 +22,7 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
 
   let originalFetch;
   let telegramCalls;
+  const expectedReplyText = "[AI Router] Ответ на: Привет из интеграционного теста";
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
@@ -34,6 +36,11 @@ describe("Integration V21: Worker + Client + ThreeDrotsCoordinator", () => {
         return new Response(JSON.stringify({ ok: true, result: { message_id: telegramCalls.length } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (targetUrl.includes("/chat/completions")) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: expectedReplyText } }] }), {
+          status: 200, headers: { "Content-Type": "application/json" },
         });
       }
       if (typeof originalFetch === "function") {

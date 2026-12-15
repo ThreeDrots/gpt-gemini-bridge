@@ -21,8 +21,34 @@ export class TelegramSendError extends Error {
 }
 
 const PERMANENT_STATUSES = new Set([400, 401, 403, 404]);
+export const TELEGRAM_MESSAGE_MAX_CHARS = 4096;
 
-export async function sendTelegramMessage(env, chatId, messageText, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+// Split a long committed reply into Telegram-sized chunks, preferring
+// paragraph/line/word boundaries. Chunks are sent sequentially by
+// sendTelegramMessage; if a later chunk fails, outbox retry resends the
+// whole reply and earlier chunks may duplicate (documented at-least-once).
+export function splitTelegramText(text, limit = TELEGRAM_MESSAGE_MAX_CHARS) {
+  const value = typeof text === "string" ? text : "";
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : TELEGRAM_MESSAGE_MAX_CHARS;
+  if (!value) return [];
+  if (value.length <= cap) return [value];
+  const chunks = [];
+  let rest = value;
+  while (rest.length > cap) {
+    const window = rest.slice(0, cap + 1);
+    let cut = window.lastIndexOf("\n\n");
+    if (cut < cap * 0.5) cut = window.lastIndexOf("\n");
+    if (cut < cap * 0.5) cut = window.lastIndexOf(" ");
+    if (cut <= 0) cut = cap;
+    const chunk = rest.slice(0, cut).trimEnd();
+    if (chunk) chunks.push(chunk);
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+async function sendTelegramChunk(env, chatId, messageText, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
   if (!env?.TELEGRAM_BOT_TOKEN) {
     throw new TelegramSendError("TELEGRAM_BOT_TOKEN is missing", {
       outcome: "definite_failure",
@@ -84,4 +110,23 @@ export async function sendTelegramMessage(env, chatId, messageText, { fetchImpl 
     retryAfterMs,
     status,
   });
+}
+
+export async function sendTelegramMessage(env, chatId, messageText, options = {}) {
+  const chunks = splitTelegramText(messageText);
+  if (!chunks.length) {
+    throw new TelegramSendError("Telegram message text is empty", {
+      outcome: "definite_failure", errorCode: "TELEGRAM_TEXT_EMPTY",
+    });
+  }
+  const messageIds = [];
+  for (const chunk of chunks) {
+    const sent = await sendTelegramChunk(env, chatId, chunk, options);
+    messageIds.push(sent.messageId);
+  }
+  return {
+    messageId: messageIds[messageIds.length - 1] ?? null,
+    messageIds,
+    chunkCount: chunks.length,
+  };
 }

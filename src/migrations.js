@@ -273,5 +273,71 @@ export const MIGRATIONS = [
         JSON.stringify({ deliveryOutbox: true, legacyCompletedBackfilled: false }),
         migrationNow);
     }
+  },
+  {
+    version: 10,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS migration_audit (migrationVersion INTEGER NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY (migrationVersion, event));`);
+
+      // Slice 3 payload routing: selected participants + task visibility.
+      // Legacy payloads keep participants NULL (placeholder/system routes).
+      sql.exec(`ALTER TABLE task_payloads ADD COLUMN participants TEXT;`);
+      sql.exec(`ALTER TABLE task_payloads ADD COLUMN visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open','closed'));`);
+
+      // Shared gang journal: one compact summary per open task, inserted in
+      // the same transaction as result_ready. Closed tasks never enter it.
+      sql.exec(`CREATE TABLE IF NOT EXISTS gang_journal (
+        id TEXT NOT NULL PRIMARY KEY,
+        chatId TEXT NOT NULL,
+        taskId TEXT NOT NULL UNIQUE,
+        participants TEXT NOT NULL,
+        summary TEXT NOT NULL CHECK(length(summary) <= 1000),
+        visibility TEXT NOT NULL DEFAULT 'open' CHECK(visibility IN ('open')),
+        createdAt INTEGER NOT NULL
+      );`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_gang_journal_chat_time ON gang_journal(chatId, createdAt DESC);`);
+
+      // Persisted provider quota counters (Gemini free tier hard limit).
+      // Reservation happens before the provider call and survives restarts
+      // because it lives in Coordinator SQLite, not Worker memory.
+      sql.exec(`CREATE TABLE IF NOT EXISTS model_quota_usage (
+        provider TEXT NOT NULL,
+        quotaDate TEXT NOT NULL,
+        usedCount INTEGER NOT NULL DEFAULT 0 CHECK(usedCount >= 0),
+        updatedAt INTEGER NOT NULL,
+        PRIMARY KEY (provider, quotaDate)
+      );`);
+
+      // Long model replies: outbox stores the whole committed reply (capped
+      // at 32768 chars) and delivery splits it into Telegram chunks.
+      sql.exec(`CREATE TABLE delivery_outbox_v10 (
+        deliveryId TEXT NOT NULL PRIMARY KEY,
+        scope TEXT NOT NULL, operation TEXT NOT NULL, key TEXT NOT NULL,
+        taskId TEXT NOT NULL UNIQUE,
+        botScope TEXT NOT NULL, updateId INTEGER NOT NULL,
+        chatId TEXT NOT NULL, text TEXT NOT NULL CHECK(length(text) <= 32768),
+        status TEXT NOT NULL CHECK(status IN ('pending','sending','delivery_unknown','delivered','delivery_failed')),
+        attemptCount INTEGER NOT NULL DEFAULT 0,
+        deliveryEpoch INTEGER NOT NULL DEFAULT 0,
+        claimToken TEXT, claimedBy TEXT, claimExpiresAt INTEGER,
+        nextAttemptAt INTEGER NOT NULL,
+        lastAttemptStartedAt INTEGER, lastErrorCode TEXT,
+        telegramMessageId INTEGER,
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, deliveredAt INTEGER,
+        UNIQUE(scope, operation, key)
+      );`);
+      sql.exec(`INSERT INTO delivery_outbox_v10 SELECT * FROM delivery_outbox;`);
+      sql.exec(`DROP TABLE delivery_outbox;`);
+      sql.exec(`ALTER TABLE delivery_outbox_v10 RENAME TO delivery_outbox;`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_due ON delivery_outbox(status, nextAttemptAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_claim_expiry ON delivery_outbox(status, claimExpiresAt);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_task ON delivery_outbox(taskId);`);
+
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt)
+        VALUES (10, 'v10_workers_journal_long_reply', ?, ?)
+        ON CONFLICT(migrationVersion, event) DO NOTHING`,
+        JSON.stringify({ gangJournal: true, participants: true, visibility: true, outboxTextMaxChars: 32768 }),
+        migrationNow);
+    }
   }
 ];
