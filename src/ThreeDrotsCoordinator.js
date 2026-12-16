@@ -1694,7 +1694,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
               responseData: { chatId: row.chatId, updateId: row.updateId, text: reply },
               taskId: row.taskId, leaseToken: prepared.leaseToken, attempt: prepared.attempt,
               claimToken: prepared.claimToken, claimEpoch: prepared.claimEpoch, workerId: ALARM_EXECUTOR_ID,
-              historyRecord: { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: boundText(reply, 4000) },
+              historyRecord: row.visibility === "closed" ? null : { chatId: row.chatId, model: row.modelRoute, role: "assistant", content: boundText(reply, 4000) },
               journalRecord: row.visibility === "closed" || row.operation === "telegram_start" || row.modelRoute === "routing_error" || !row.normalizedText ? null : {
                 chatId: row.chatId,
                 participants: payload.participants || [],

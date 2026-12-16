@@ -266,7 +266,7 @@ async function processMessage(message, updateId, env) {
         claimToken: claim.claimToken,
         claimEpoch: claim.claimEpoch,
         workerId: WORKER_ID,
-        historyRecord: { chatId, model: modelRoute, role: "assistant", content: boundText(replyText, 4000) },
+        historyRecord: visibility === "closed" ? null : { chatId, model: modelRoute, role: "assistant", content: boundText(replyText, 4000) },
         journalRecord: isStart || !normalizedText || visibility === "closed" || modelRoute === "routing_error" ? null : {
           chatId,
           participants,
