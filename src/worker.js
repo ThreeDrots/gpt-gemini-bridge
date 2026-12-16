@@ -294,6 +294,24 @@ async function processMessage(message, updateId, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === "/setup-webhook") {
+      if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+      if (!env.TELEGRAM_WEBHOOK_SECRET || !constantTimeEqual(request.headers.get("X-Setup-Secret"), env.TELEGRAM_WEBHOOK_SECRET)) {
+        return json({ ok: false, error: "UNAUTHORIZED" }, 403);
+      }
+      if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: "BOT_TOKEN_MISSING" }, 500);
+      const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: `${url.origin}${WEBHOOK_PATH}`,
+          secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+          allowed_updates: ["message"],
+        }),
+      });
+      const data = await response.json().catch(() => null);
+      return json({ ok: Boolean(data?.ok), telegram: data }, response.ok ? 200 : 502);
+    }
     if (url.pathname !== WEBHOOK_PATH) return new Response("Not Found", { status: 404 });
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
 
