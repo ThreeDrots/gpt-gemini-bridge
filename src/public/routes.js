@@ -44,6 +44,7 @@ export async function handlePublicWebhook(request, env) {
       await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
     } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
     await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
+    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
     return json({ ok: true });
   }
   const msg = update.message;
@@ -54,6 +55,7 @@ export async function handlePublicWebhook(request, env) {
       ownerId: user.id, invoicePayload: p.invoice_payload, currency: p.currency,
       totalAmount: p.total_amount, telegramPaymentChargeId: p.telegram_payment_charge_id,
     });
+    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
     return json({ ok: true });
   }
   if (typeof msg?.text === "string" && msg.from?.id) {
@@ -67,6 +69,7 @@ export async function handlePublicWebhook(request, env) {
       });
     }
   }
+  await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
   return json({ ok: true });
 }
 
@@ -82,7 +85,8 @@ async function sessionUser(request, env) {
 // Queue processor: claim exactly once, run provider, store output, finish.
 // Called via ctx.waitUntil on create and on polling a queued/stale job.
 export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null, imageUrl = null } = {}) {
-  const claim = await publicCall(env, "claimGeneration", { jobId, claimToken: crypto.randomUUID() });
+  const claimToken = crypto.randomUUID();
+  const claim = await publicCall(env, "claimGeneration", { jobId, claimToken });
   if (!claim.claimed) return claim;
   const job = claim.job;
   const result = await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || imageUrl || null });
@@ -91,7 +95,7 @@ export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = 
     stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
   }
   return publicCall(env, "finishGeneration", {
-    jobId, outcome: result.outcome, outputUrl: stored.cleanUrl || result.outputUrl || null,
+    jobId, claimToken, outcome: result.outcome, outputUrl: stored.cleanUrl || result.outputUrl || null,
     signedUrl: stored.signedUrl || null, storageProvider: stored.storageProvider,
     signatureStatus: stored.signatureStatus || null,
     model: result.model, providerRequestId: result.providerRequestId || null, errorCode: result.errorCode || null,
@@ -141,7 +145,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const requestHash = await sha256(JSON.stringify({ prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
       const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash });
       if (!created.cached) {
-        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl, imageUrl: body.imageUrl || null });
+        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl, imageUrl: null });
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
       const { balances } = await publicCall(env, "balances", { ownerId });
@@ -163,7 +167,10 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       if (!assistantAvailable(env)) return json({ ok: false, error_code: "assistant_unavailable" }, 503);
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey || crypto.randomUUID();
       const reserved = await publicCall(env, "reserveAssistant", { ownerId, idempotencyKey });
-      const answer = await askAssistant({ env, message: body.message.slice(0, 2000), mode: body.mode === "prompt" ? "prompt" : "chat" });
+      if (reserved.cached) return json({ ok: false, error_code: "duplicate_request" }, 409);
+      let answer;
+      try { answer = await askAssistant({ env, message: body.message.slice(0, 2000), mode: body.mode === "prompt" ? "prompt" : "chat" }); }
+      catch (e) { await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: false }).catch(() => null); throw e; }
       const settled = await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: answer.outcome === "success" });
       if (answer.outcome !== "success") return json({ ok: false, error_code: answer.errorCode, balances: settled.balances }, 502);
       return json({ ok: true, text: answer.text, balances: settled.balances });

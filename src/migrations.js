@@ -424,5 +424,14 @@ export const MIGRATIONS = [
       sql.exec(`CREATE TABLE IF NOT EXISTS pub_webhook_updates (update_id INTEGER NOT NULL PRIMARY KEY, created_at INTEGER NOT NULL);`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (15, 'v15_public_webhook_dedup', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookDedup: true }), migrationNow);
     }
+  },
+  {
+    version: 16,
+    apply(sql, migrationNow) {
+      const cols = sql.exec(`PRAGMA table_info(pub_webhook_updates)`).toArray().map(r => r.name);
+      if (!cols.includes('status')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN status TEXT NOT NULL DEFAULT 'completed';`);
+      if (!cols.includes('completed_at')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN completed_at INTEGER;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (16, 'v16_webhook_processing_state', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookState: true }), migrationNow);
+    }
   }
 ];

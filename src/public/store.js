@@ -88,10 +88,11 @@ export function markGenerationRunning(sql, jobId, now = Date.now()) {
 
 // Finish: success consumes; definite_failure/moderated releases (refund);
 // unknown holds reserve until reconciliation deadline.
-export function finishGeneration(sql, { jobId, outcome, outputUrl = null, signedUrl = null, storageProvider = 'provider_url', signatureStatus = null, model = null, providerRequestId = null, errorCode = null, botUsername, now = Date.now() }) {
+export function finishGeneration(sql, { jobId, claimToken = null, outcome, outputUrl = null, signedUrl = null, storageProvider = 'provider_url', signatureStatus = null, model = null, providerRequestId = null, errorCode = null, botUsername, now = Date.now() }) {
   const job = one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId);
   if (!job) return { error: "not_found", status: 404 };
   if (["ready", "failed_definite", "moderated"].includes(job.status)) return { ok: true, job, cached: true };
+  if (claimToken && job.claim_token && job.claim_token !== claimToken) return { error: "stale_claim", status: 409 };
   sql.exec(`INSERT INTO pub_provider_attempts (id, owner_user_id, generation_job_id, provider, model, attempt_no, outcome, provider_request_id, error_code, created_at)
     VALUES (?,?,?,'replicate',?,1,?,?,?,?) ON CONFLICT(generation_job_id, attempt_no) DO NOTHING`,
     uid("att"), job.owner_user_id, jobId, model, outcome === "success" ? "definite_success" : outcome, providerRequestId, errorCode, now);
@@ -322,8 +323,12 @@ export function deleteAccount(sql, { ownerId, now = Date.now() }) {
 
 export function markWebhookUpdate(sql, { updateId, now = Date.now() }) {
   if (!Number.isInteger(updateId)) return { duplicate: false };
-  const existing = one(sql, `SELECT update_id FROM pub_webhook_updates WHERE update_id=?`, updateId);
-  if (existing) return { duplicate: true };
-  sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at) VALUES (?,?)`, updateId, now);
+  const existing = one(sql, `SELECT * FROM pub_webhook_updates WHERE update_id=?`, updateId);
+  if (existing && existing.status === 'completed') return { duplicate: true };
+  if (!existing) sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at, status) VALUES (?,?, 'processing')`, updateId, now);
   return { duplicate: false };
+}
+export function completeWebhookUpdate(sql, { updateId, now = Date.now() }) {
+  sql.exec(`UPDATE pub_webhook_updates SET status='completed', completed_at=? WHERE update_id=?`, now, updateId);
+  return { ok: true };
 }
