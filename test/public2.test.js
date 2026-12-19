@@ -22,7 +22,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("Вечер у камина");
-    expect(RECIPES).toHaveLength(8);
+    expect(RECIPES).toHaveLength(12);
     for (const path of ["/public/terms", "/public/privacy"]) {
       const page = await worker.fetch(new Request(`https://x${path}`), {});
       expect(page.status).toBe(200);
