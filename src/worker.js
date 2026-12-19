@@ -20,6 +20,7 @@ import { defaultWorkerIds, parseRouting } from "./workers.js";
 import { sendTelegramMessage } from "./telegram.js";
 import { handlePublicWebhook, handlePublicApi } from "./public/routes.js";
 import { appHtml, legalHtml } from "./public/app.js";
+import { setupHtml, handlePublicSetup } from "./public/setup.js";
 
 export { ThreeDrotsCoordinator };
 
@@ -324,6 +325,12 @@ export default {
       });
       const data = await response.json().catch(() => null);
       return json({ ok: Boolean(data?.ok), telegram: data }, response.ok ? 200 : 502);
+    }
+    if (url.pathname === "/public/setup") {
+      if (request.method === "GET") return new Response(setupHtml(), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+      const result = await handlePublicSetup(request, env, url);
+      return json(result.body, result.status);
     }
     if (url.pathname === "/public/webhook") {
       if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
