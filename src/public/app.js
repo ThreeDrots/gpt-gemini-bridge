@@ -21,14 +21,14 @@ export function appHtml() {
 <title>Фото генератор &Dr</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#000000;--card:#141414;--gold:#a7f3b8;--text:#ffffff;--muted:#9a9a9a;--accent:#a7f3b8}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:20px 16px 100px}
-h1{font-family:system-ui,sans-serif;font-size:26px;margin:4px 0;color:var(--gold)}
+:root{--bg:#0d0a14;--card:#1b1626;--gold:#e8c476;--text:#f5ead6;--muted:#a79bb8;--accent:#e8c476}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:96px 16px 110px}
+h1{font-family:Georgia,serif;font-size:26px;margin:4px 0;color:var(--gold)}
 .sub{color:var(--muted);font-size:14px;margin-bottom:12px}
 .counters{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 .chip{background:#1c1c1c;border:1px solid #2c2c2c;border-radius:999px;padding:8px 14px;font-size:13px;color:var(--gold)}
 .row{display:flex;gap:10px;overflow-x:auto;padding:6px 0}
-.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}.recipe b{position:absolute;left:14px;right:14px;bottom:44px;font-size:20px;text-shadow:0 2px 12px #000}.recipe .price{position:absolute;left:14px;bottom:12px;background:rgba(0,0,0,.55);padding:5px 10px;border-radius:999px;font-size:13px;color:var(--gold)}.recipe{min-width:240px;padding:0;overflow:hidden;position:relative;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
+.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}.recipe b{position:absolute;left:14px;right:14px;bottom:44px;font-size:20px;text-shadow:0 2px 12px #000}.recipe .price{position:absolute;left:14px;bottom:12px;background:rgba(0,0,0,.55);padding:5px 10px;border-radius:999px;font-size:13px;color:var(--gold)}.recipe{min-width:170px;padding:0;overflow:hidden;position:relative;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
 .recipe.sel{border-color:var(--gold)}
 button{background:var(--accent);color:#000;border:0;border-radius:999px;padding:16px 20px;font-weight:800;font-size:16px;cursor:pointer}
 button.ghost{background:var(--card);color:var(--text);border:1px solid #262626}
@@ -47,7 +47,7 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <div id="status" class="muted"></div>
 
 <section id="tab-home">
-<h3 style="letter-spacing:1px;color:var(--muted)">РЕЦЕПТЫ</h3><div class="row" id="recipes"></div>
+<h3 style="font-family:Georgia,serif;font-size:24px">Популярные образы</h3><div class="row" id="recipes"></div>
 <div class="card">
 <label class="muted">Элемент · твоё фото (необязательно)</label>
 <input type="file" id="photo" accept="image/jpeg,image/png,image/webp">
@@ -82,7 +82,7 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <p><button id="deleteAccount" class="ghost">Удалить аккаунт и фото</button></p>
 </section>
 
-<nav><button data-tab="home" class="on">Картинки</button><button data-tab="gallery">Твои фото</button><button data-tab="profile">Профиль</button></nav>
+<nav><button data-tab="home" class="on">Главная</button><button data-tab="gallery">Галерея</button><button data-tab="profile">Профиль</button></nav>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){tg.ready();tg.expand();}
 const initData=tg?tg.initData:"";
