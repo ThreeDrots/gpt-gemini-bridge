@@ -41,12 +41,12 @@ textarea,input{width:100%;background:#1c1c1c;color:var(--text);border:1px solid 
 nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92);display:flex;justify-content:space-around;padding:12px;border:1px solid #2c2c2c;border-radius:24px}
 nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;font-size:14px;flex:1}nav button.on{color:var(--gold)}
 </style></head><body>
-<h1>Фото генератор &Dr</h1>
+<div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;top:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
 <div class="sub">Загрузи фото или опиши образ — получи фото. Все фото в HD-качестве. Бесплатное — с аккуратной подписью &Dr, платное — сразу чистое.</div>
 <div class="counters" id="counters"><span class="chip">Загрузка…</span></div>
 <div id="status" class="muted"></div>
 
-<section id="tab-home">
+<section id="tab-home"><div class="row" style="overflow:visible"><button class="ghost" style="flex:1" onclick="document.getElementById('photo').scrollIntoView({behavior:'smooth'})">⬆ Загрузить фото</button><button class="ghost" style="flex:1" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Описать образ</button></div>
 <h3 style="font-family:Georgia,serif;font-size:24px">Популярные образы</h3><div class="row" id="recipes"></div>
 <div class="card">
 <label class="muted">Элемент · твоё фото (необязательно)</label>
@@ -62,6 +62,11 @@ nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;fo
 <div id="genStatus" class="muted"></div>
 </div>
 <div class="card"><h3 style="font-family:Georgia,serif;margin:0">Твой помощник &Dr</h3><div class="muted">Подберу одежду, свет и фон — или просто поболтаем.</div><p><button class="ghost" onclick="document.querySelector('[data-tab=assistant]').click()">Спросить &Dr</button></p></div>
+<div class="card"><h3 style="font-family:Georgia,serif;margin:0">Твои генерации</h3><div class="muted">Здесь появятся твои фото. Первое — бесплатно, с подписью &Dr.</div><p><button onclick="document.querySelector('[data-tab=gallery]').click()">Открыть галерею</button></p></div>
+<div class="card"><div class="muted" style="color:var(--gold);letter-spacing:1px">ОБРАЗ-ПОДСКАЗКА НА СЕГОДНЯ</div><h3 style="font-family:Georgia,serif;margin:4px 0">Вечеринка у ёлки</h3><div class="muted">Готовый рецепт на сегодня — можно попробовать бесплатно.</div></div>
+<div class="card"><h3 style="font-family:Georgia,serif;margin:0">♡ Друг → чистое HD</h3><p class="muted"><b style="color:var(--gold)">Откроем твой кадр без подписи.</b> Друг нажмёт Start — тебе 1 бесплатное открытие, другу — 2 бесплатные генерации.</p><p><button style="width:100%;background:#7fe3a8;color:#123" onclick="document.querySelector('[data-tab=profile]').click()">Позвать друга</button></p></div>
+<details class="card"><summary style="color:var(--gold);font-weight:700">Как это работает</summary><p class="muted">Загрузи фото или опиши образ, выбери рецепт и нажми «Создать». Бесплатное фото придёт с подписью, чистое HD откроет её без новой генерации.</p></details>
+<details class="card"><summary style="color:var(--gold);font-weight:700">Как возвращаются бесплатные</summary><p class="muted">Каждая бесплатная генерация и сообщение помощника возвращаются через 24 часа после использования.</p></details>
 </section>
 
 <section id="tab-assistant" hidden>
@@ -110,7 +115,7 @@ function renderBalances(b){if(!b)return;$("counters").innerHTML=
  "<span class=chip>Чистые HD: "+b.photo_credits+"</span>";
  $("pfFree").textContent=b.free_generations.available+" из "+b.free_generations.limit;$("pfAsst").textContent=b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit;$("pfRef").textContent=b.referral_hd_credits;$("pfPaid").textContent=b.photo_credits; $("pfMsg").textContent=b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
-$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
+$("hero").style.backgroundImage="url("+RECIPES[1].img+")";$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
 $("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;renderBalances(s.balances);await loadGallery();}catch(e){$("status").innerHTML='<span class=err>Открой приложение внутри Telegram-бота.</span>';}}
