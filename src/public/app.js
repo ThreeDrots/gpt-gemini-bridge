@@ -49,20 +49,20 @@ nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;fo
 <section id="tab-home"><div class="row" style="overflow:visible"><button class="ghost" style="flex:1" onclick="document.getElementById('photo').scrollIntoView({behavior:'smooth'})">⬆ Загрузить фото</button><button class="ghost" style="flex:1" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Описать образ</button></div>
 <h3 style="font-family:Georgia,serif;font-size:24px">Популярные образы</h3><div class="row" id="recipes"></div>
 <div class="card">
-<label class="muted">Элемент · твоё фото (необязательно)</label>
+<label class="muted">Твоё фото (необязательно) · после генерации не храним без согласия</label>
 <input type="file" id="photo" accept="image/jpeg,image/png,image/webp">
 <div id="photoName" class="muted"></div>
 <label class="muted">Или опиши образ своими словами</label>
 <textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт ниже"></textarea>
-<label class="muted">Чем платим</label>
+<label class="muted">Какое фото создаём</label>
 <select id="resource" style="width:100%;padding:12px;border-radius:14px;background:var(--card);color:var(--text)">
 <option value="free_rolling">Бесплатная генерация (с подписью)</option>
 <option value="paid">Платная чистая HD</option></select>
-<p><button id="generate" style="width:100%">Создать · 1 фото</button></p>
+<div id="createSummary" class="muted" style="margin:10px 0"></div><p><button id="generate" style="width:100%">Создать · 1 фото</button></p>
 <div id="genStatus" class="muted"></div>
 </div>
 <div class="card"><h3 style="font-family:Georgia,serif;margin:0">Твой помощник &Dr</h3><div class="muted">Подберу одежду, свет и фон — или просто поболтаем.</div><p><button class="ghost" onclick="document.querySelector('[data-tab=assistant]').click()">Спросить &Dr</button></p></div>
-<div class="card"><h3 style="font-family:Georgia,serif;margin:0">Твои генерации</h3><div class="muted">Здесь появятся твои фото. Первое — бесплатно, с подписью &Dr.</div><p><button onclick="document.querySelector('[data-tab=gallery]').click()">Открыть галерею</button></p></div>
+<div class="card"><h3 style="font-family:Georgia,serif;margin:0">Твои генерации</h3><div class="muted"><span id="homeGenText">Здесь появятся твои фото. Первое — бесплатно, с подписью &Dr.</span></div><p><button onclick="document.querySelector('[data-tab=gallery]').click()">Открыть галерею</button></p></div>
 <div class="card"><div class="muted" style="color:var(--gold);letter-spacing:1px">ОБРАЗ-ПОДСКАЗКА НА СЕГОДНЯ</div><h3 style="font-family:Georgia,serif;margin:4px 0">Вечеринка у ёлки</h3><div class="muted">Готовый рецепт на сегодня — можно попробовать бесплатно.</div></div>
 <div class="card"><h3 style="font-family:Georgia,serif;margin:0">♡ Друг → чистое HD</h3><p class="muted"><b style="color:var(--gold)">Откроем твой кадр без подписи.</b> Друг нажмёт Start — тебе 1 бесплатное открытие, другу — 2 бесплатные генерации.</p><p><button style="width:100%;background:#7fe3a8;color:#123" onclick="document.querySelector('[data-tab=profile]').click()">Позвать друга</button></p></div>
 <details class="card"><summary style="color:var(--gold);font-weight:700">Как это работает</summary><p class="muted">Загрузи фото или опиши образ, выбери рецепт и нажми «Создать». Бесплатное фото придёт с подписью, чистое HD откроет её без новой генерации.</p></details>
@@ -109,17 +109,18 @@ let selectedRecipe=null, photoDataUrl=null, referralCode=null;
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){const r=await fetch("/public/api"+path,{...opts,headers:{"Content-Type":"application/json","X-Telegram-Init-Data":initData,...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error_code||("http_"+r.status));return d;}
 function fmtCountdown(ts){if(!ts)return"";let s=Math.max(0,Math.floor((ts-Date.now())/1000));const h=String(Math.floor(s/3600)).padStart(2,"0"),m=String(Math.floor(s%3600/60)).padStart(2,"0"),x=String(s%60).padStart(2,"0");return " · следующая через "+h+":"+m+":"+x;}
-function renderBalances(b){if(!b)return;$("counters").innerHTML=
+let lastBalances=null;function updateSummary(){if(!lastBalances)return;const b=lastBalances;const paid=$("resource").value==="paid";$("createSummary").textContent=paid?("Создастся чистое HD без подписи. Спишется 1 платное фото, останется "+Math.max(0,b.photo_credits-1)+". Бесплатные не спишутся."):("Создастся фото с подписью &Dr. Спишется 1 бесплатная генерация, останется "+Math.max(0,b.free_generations.available-1)+" из "+b.free_generations.limit+", вернётся через 24 часа. Платные не спишутся.");document.querySelectorAll(".price").forEach(el=>{if(el.textContent.includes("фото"))el.textContent="1 фото · бесплатно осталось "+b.free_generations.available;});}
+function renderBalances(b){if(!b)return;lastBalances=b;$("counters").innerHTML=
  "<span class=chip>Фото бесплатно: "+b.free_generations.available+" из "+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+"</span>"+
  "<span class=chip>Помощник: "+b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit+"</span>"+
- "<span class=chip>Чистые HD: "+b.photo_credits+"</span>";
+ "<span class=chip>Платные фото: "+b.photo_credits+" · HD за друга: "+b.referral_hd_credits+"</span>";updateSummary();
  $("pfFree").textContent=b.free_generations.available+" из "+b.free_generations.limit;$("pfAsst").textContent=b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit;$("pfRef").textContent=b.referral_hd_credits;$("pfPaid").textContent=b.photo_credits; $("pfMsg").textContent=b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
 $("hero").style.backgroundImage="url("+RECIPES[1].img+")";$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
-$("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
+$("resource").onchange=updateSummary;$("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;renderBalances(s.balances);await loadGallery();}catch(e){$("status").innerHTML='<span class=err>Открой приложение внутри Telegram-бота.</span>';}}
-async function loadGallery(){try{const g=await api("/gallery");$("gallery").innerHTML=g.assets.map(a=>'<figure><img data-photo="'+a.id+'" alt=""><figcaption class="muted">'+(a.kind==="signed_preview"?"С подписью &Dr":"Чистое HD")+'</figcaption>'+(a.kind==="signed_preview"?'<button data-hd="'+a.id+'">Открыть чистое HD</button>':"")+'<button class="ghost" data-del="'+a.id+'">Удалить</button></figure>').join("")||'<p class="muted">Здесь появятся твои фото</p>';
+async function loadGallery(){try{const g=await api("/gallery");$("homeGenText").textContent=g.assets.length?("У тебя уже "+g.assets.length+" фото в галерее."):"Здесь появятся твои фото. Первое — бесплатно, с подписью &Dr.";$("gallery").innerHTML=g.assets.map(a=>'<figure><img data-photo="'+a.id+'" alt=""><figcaption class="muted">'+(a.kind==="signed_preview"?"С подписью &Dr":"Чистое HD")+'</figcaption>'+(a.kind==="signed_preview"?'<button data-hd="'+a.id+'">Открыть чистое HD</button>':"")+'<button class="ghost" data-del="'+a.id+'">Удалить</button></figure>').join("")||'<p class="muted">Здесь появятся твои фото</p>';
 document.querySelectorAll("[data-photo]").forEach(async img=>{try{const r=await fetch("/public/api/photo/"+img.dataset.photo,{headers:{"X-Telegram-Init-Data":initData}});if(r.ok)img.src=URL.createObjectURL(await r.blob());}catch(e){}});
 document.querySelectorAll("[data-hd]").forEach(b=>b.onclick=async()=>{try{await api("/assets/"+b.dataset.hd+"/hd-unlock",{method:"POST",body:"{}"});refresh();}catch(e){alert("Не хватило HD-кредита: позови друга или купи пакет.");}});
 document.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{if(confirm("Удалить это фото?")){await api("/assets/"+b.dataset.del,{method:"DELETE"});refresh();}});}catch(e){}}
