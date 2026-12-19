@@ -75,15 +75,25 @@ nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;fo
 <section id="tab-gallery" hidden><h3 style="font-family:Georgia,serif;font-size:28px;margin:8px 0 2px">Моя галерея</h3><div class="muted">только твои фото, никому не показываем</div><div class="gallery" id="gallery" style="margin-top:14px"></div><h3 style="font-family:Georgia,serif;font-size:26px">Витрина примеров</h3><div class="muted">Это примеры образов, а не твои фото.</div><div class="row" id="showcase"></div></section>
 
 <section id="tab-profile" hidden>
-<div class="card"><h3>Баланс</h3><div id="balance" class="muted"></div></div>
-<div class="card"><h3>Тарифы</h3>
-<p>10 Stars — 1 чистое HD-фото</p><p><button data-buy="stars_10">Купить за 10 ⭐</button></p>
-<p>100 Stars — 12 чистых HD-фото + 100 сообщений помощника</p><p><button data-buy="stars_100">Купить за 100 ⭐</button></p>
-<p class="muted">Купленное не сгорает. Бесплатные генерации и сообщения возвращаются через 24 часа после использования.</p></div>
-<div class="card"><h3>Друг → чистое HD бесплатно</h3><p class="muted" id="refText">Друг нажмёт Start — HD-кредит придёт автоматически, обычно сразу.</p>
-<p><button id="refShare" class="ghost">Позвать друга</button></p></div>
+<h3 style="font-family:Georgia,serif;font-size:32px;margin:8px 0 2px">Профиль и баланс</h3><div class="muted">баланс без сюрпризов</div>
+<div class="card" style="display:flex;gap:14px;align-items:center"><div style="width:64px;height:64px;border-radius:50%;background:linear-gradient(135deg,#b388ff,#ff8fab);display:flex;align-items:center;justify-content:center;font-family:Georgia,serif;font-size:30px;color:#fff">Г</div><div><b style="font-size:20px">Гость &Dr</b><div class="muted">Твои фото и ресурсы — только твои.</div></div></div>
+<div class="muted" style="letter-spacing:1px">БЕСПЛАТНОЕ</div>
+<div class="card">
+<p><b>Бесплатные генерации</b> <span style="float:right;font-size:22px" id="pfFree">–</span><br><span class="muted">с аккуратной подписью</span></p>
+<p><b>Сообщения помощника</b> <span style="float:right;font-size:22px" id="pfAsst">–</span><br><span class="muted">образ и разговор</span></p>
+<p><b>Открытие за друга</b> <span style="float:right;font-size:22px" id="pfRef">–</span><br><span class="muted">убирает подпись</span></p></div>
+<div class="muted" style="letter-spacing:1px">КУПЛЕНО</div>
+<div class="card">
+<p><b>Платные фото</b> <span style="float:right;font-size:22px" id="pfPaid">–</span><br><span class="muted">новое чистое HD или открытие бесплатного · не сгорают</span></p>
+<p><b>Купленные сообщения</b> <span style="float:right;font-size:22px" id="pfMsg">–</span><br><span class="muted">после бесплатных 10</span></p></div>
+<div class="muted" style="letter-spacing:1px">ПОПОЛНИТЬ · КУПЛЕННОЕ НЕ СГОРАЕТ</div>
+<div class="card"><b style="font-size:26px">⭐ 10</b><p class="muted">✓ 1 чистое HD-фото<br>✓ или открытие бесплатного кадра</p><p><button data-buy="stars_10" class="ghost" style="width:100%">Купить за 10 звёзд</button></p></div>
+<div class="card" style="border:1px solid var(--gold)"><b style="font-size:26px">⭐ 100</b> <span class="chip">выгодный пакет</span><p class="muted">✓ 12 чистых HD-фото<br>✓ каждое — или открытие бесплатного<br>✓ 100 сообщений помощника</p><p><button data-buy="stars_100" style="width:100%">Взять пакет за 100 звёзд</button></p></div>
+<div class="card"><h3>🎁 Чистое HD бесплатно за друга</h3><p class="muted" id="refText">Откроем твой кадр без подписи: друг нажмёт Start — тебе 1 бесплатное открытие, другу — 2 бесплатные генерации.</p><p><button id="refShare" style="width:100%;background:#7fe3a8;color:#123">Позвать друга</button></p></div>
+<div class="muted" style="letter-spacing:1px">ФОТО И ПРИВАТНОСТЬ</div>
+<div class="card"><p><b>Сроки хранения</b><br><span class="muted">бесплатные фото 30 дней · чистые HD-фото 180 дней</span></p><p><b>Исходное фото</b><br><span class="muted">после генерации не храним без твоего согласия</span></p></div>
 <p class="muted"><a href="/public/terms" style="color:var(--gold)">Условия</a> · <a href="/public/privacy" style="color:var(--gold)">Приватность</a></p>
-<p><button id="deleteAccount" class="ghost">Удалить аккаунт и фото</button></p>
+<p><button id="deleteAccount" class="ghost" style="width:100%;color:#e8a598">Удалить аккаунт и все фото</button></p>
 </section>
 
 <nav><button data-tab="home" class="on">Главная</button><button data-tab="gallery">Галерея</button><button data-tab="assistant">Помощник</button><button data-tab="profile">Профиль</button></nav>
@@ -98,7 +108,7 @@ function renderBalances(b){if(!b)return;$("counters").innerHTML=
  "<span class=chip>Фото бесплатно: "+b.free_generations.available+" из "+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+"</span>"+
  "<span class=chip>Помощник: "+b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit+"</span>"+
  "<span class=chip>Чистые HD: "+b.photo_credits+"</span>";
- $("balance").textContent="Фото бесплатно: "+b.free_generations.available+"/"+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+" · Помощник бесплатно: "+b.free_assistant_messages.available+"/"+b.free_assistant_messages.limit+" · Куплено фото: "+b.photo_credits+" · HD за друга: "+b.referral_hd_credits+" · Сообщений куплено: "+b.assistant_messages;}
+ $("pfFree").textContent=b.free_generations.available+" из "+b.free_generations.limit;$("pfAsst").textContent=b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit;$("pfRef").textContent=b.referral_hd_credits;$("pfPaid").textContent=b.photo_credits; $("pfMsg").textContent=b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
 $("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
