@@ -4,7 +4,7 @@ export function assistantAvailable(env = {}) { return Boolean(env.GEMINI_API_KEY
 
 const SYSTEM = `Ты помощник «Фото генератор &Dr». Игpивый, тёплый, слегка подкалываешь, без пошлости и навязчивости. Не угадывай пол. Помогаешь придумать образ для фото: одежда, свет, фон, настроение. Если просят составить запрос — дай один красивый промпт на английском и короткое объяснение по-русски. Отвечай по-русски, коротко.`;
 
-export async function askAssistant({ env = {}, message, mode = "chat", fetchImpl = globalThis.fetch, timeoutMs = 30000 }) {
+async function askOnce({ env = {}, message, mode = "chat", fetchImpl = globalThis.fetch, timeoutMs = 30000 }) {
   if (!assistantAvailable(env)) return { outcome: "unavailable", errorCode: "ASSISTANT_UNAVAILABLE" };
   const base = env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai";
   const model = env.PUBLIC_ASSISTANT_MODEL || env.GEMINI_MODEL || "gemini-3.5-flash-lite";
@@ -32,4 +32,13 @@ export async function askAssistant({ env = {}, message, mode = "chat", fetchImpl
   const text = body?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) return { outcome: "failure", errorCode: "ASSISTANT_EMPTY" };
   return { outcome: "success", text: text.trim() };
+}
+
+export async function askAssistant(args) {
+  let r = await askOnce(args);
+  if (r.outcome === "failure" && /ASSISTANT_HTTP_(429|500|502|503)/.test(r.errorCode || "")) {
+    await new Promise((res) => setTimeout(res, 1500));
+    r = await askOnce(args);
+  }
+  return r;
 }
