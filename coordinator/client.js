@@ -169,7 +169,7 @@ async function handleResponse(endpoint, response) {
     });
   }
 
-  return validateData(endpoint, result.data, response.status);
+  return endpoint.startsWith("public/") ? result.data : validateData(endpoint, result.data, response.status);
 }
 
 function resolveTimeoutMs(env, options) {
@@ -315,4 +315,8 @@ export async function recordModelProviderOutcome(env, payload, options) {
 
 export async function recordDeliveryChunk(env, payload, options) {
   return coordinatorRequest(env, "recordDeliveryChunk", { payload, options });
+}
+
+export async function publicCall(env, action, payload, options) {
+  return coordinatorRequest(env, `public/${action}`, { payload, options });
 }

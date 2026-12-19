@@ -372,4 +372,50 @@ export const MIGRATIONS = [
         migrationNow);
     }
   }
+,
+  {
+    version: 13,
+    apply(sql, migrationNow) {
+      // Public contour «Фото генератор &Dr» (slice 1). Separate pub_* tables;
+      // HQ tables and allowlist untouched. Tariffs v19.
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_users (id TEXT NOT NULL PRIMARY KEY, telegram_user_id INTEGER NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active', first_inviter_user_id TEXT, referral_code TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_rolling_events (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, resource_kind TEXT NOT NULL, related_type TEXT NOT NULL, related_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('reserved','consumed','released','refunded')), reserved_at INTEGER NOT NULL, consumed_at INTEGER, returns_at INTEGER, released_at INTEGER, idempotency_key TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(owner_user_id, idempotency_key));`);
+      sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pub_rolling_active ON pub_rolling_events(related_type, related_id, resource_kind) WHERE status IN ('reserved','consumed');`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_balances (owner_user_id TEXT NOT NULL, resource_kind TEXT NOT NULL, available INTEGER NOT NULL DEFAULT 0 CHECK(available>=0), reserved INTEGER NOT NULL DEFAULT 0 CHECK(reserved>=0), updated_at INTEGER NOT NULL, PRIMARY KEY(owner_user_id, resource_kind));`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_ledger (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, resource_kind TEXT NOT NULL, operation TEXT NOT NULL, amount INTEGER NOT NULL, related_type TEXT NOT NULL, related_id TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_generation_jobs (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, kind TEXT NOT NULL, resource_kind TEXT NOT NULL, status TEXT NOT NULL, prompt_snapshot TEXT, recipe_id TEXT, idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, reconciliation_deadline INTEGER, error_code TEXT, created_at INTEGER NOT NULL, finished_at INTEGER, UNIQUE(owner_user_id, idempotency_key));`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_photo_assets (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, generation_job_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, object_key TEXT, overlay_plan TEXT, expires_at INTEGER, created_at INTEGER NOT NULL, UNIQUE(generation_job_id, kind));`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_hd_unlocks (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, source_asset_id TEXT NOT NULL, hd_asset_id TEXT, credit_source TEXT NOT NULL, status TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at INTEGER NOT NULL, unlocked_at INTEGER);`);
+      sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pub_hd_active ON pub_hd_unlocks(owner_user_id, source_asset_id) WHERE status IN ('reserved','unknown','unlocked');`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_orders (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, package_code TEXT NOT NULL, stars_amount INTEGER NOT NULL, entitlements_snapshot TEXT NOT NULL, invoice_payload TEXT NOT NULL UNIQUE, status TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_payments (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, order_id TEXT NOT NULL, telegram_payment_charge_id TEXT NOT NULL UNIQUE, currency TEXT NOT NULL, stars_amount INTEGER NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_referrals (id TEXT NOT NULL PRIMARY KEY, inviter_user_id TEXT NOT NULL, invited_user_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL, credited_at INTEGER);`);
+      sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pub_referral_credited_invited ON pub_referrals(invited_user_id) WHERE status='credited';`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_provider_attempts (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, generation_job_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT, attempt_no INTEGER NOT NULL, outcome TEXT NOT NULL, provider_request_id TEXT, error_code TEXT, created_at INTEGER NOT NULL, UNIQUE(generation_job_id, attempt_no));`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (13, 'v13_public_generator_slice1', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ tariffs: 'v19', freeGenerations: 2, freeAssistant: 10 }), migrationNow);
+    }
+  }
+,
+  {
+    version: 14,
+    apply(sql, migrationNow) {
+      // Public contour slice 2: queue claim, rate limit, deletion, storage.
+      const addCol = (table, col, def) => {
+        const cols = sql.exec(`PRAGMA table_info(${table})`).toArray().map(r => r.name);
+        if (!cols.includes(col)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+      };
+      addCol('pub_generation_jobs', 'input_kind', "TEXT NOT NULL DEFAULT 'none'");
+      addCol('pub_generation_jobs', 'claim_token', 'TEXT');
+      addCol('pub_generation_jobs', 'claimed_at', 'INTEGER');
+      addCol('pub_generation_jobs', 'queue_attempts', 'INTEGER NOT NULL DEFAULT 0');
+      addCol('pub_photo_assets', 'storage_provider', "TEXT NOT NULL DEFAULT 'provider_url'");
+      addCol('pub_photo_assets', 'signed_object_key', 'TEXT');
+      addCol('pub_photo_assets', 'signature_status', 'TEXT');
+      addCol('pub_users', 'deleted_at', 'INTEGER');
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_rate_events (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, bucket TEXT NOT NULL, created_at INTEGER NOT NULL);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_pub_rate ON pub_rate_events(owner_user_id, bucket, created_at);`);
+      sql.exec(`CREATE INDEX IF NOT EXISTS idx_pub_jobs_queue ON pub_generation_jobs(status, created_at);`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (14, 'v14_public_generator_slice2', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ queue: 'polling_claim', assistant: true, rateLimit: true, deletion: true }), migrationNow);
+    }
+  }
 ];

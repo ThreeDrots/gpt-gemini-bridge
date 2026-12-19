@@ -5,6 +5,7 @@ import { sendTelegramMessage } from "./telegram.js";
 import { boundJournalContext, boundText, resolveJournalContextLimits, summarizeJournalEntry } from "./journal.js";
 import { runWorkers, resolveModelTimeoutMs, GEMINI_DAILY_LIMIT_MAX } from "./model-adapter.js";
 import { PARTICIPANT_IDS, WORKER_IDS } from "./workers.js";
+import * as pub from "./public/store.js";
 
 const LEASE_MS = 60000;
 const CLAIM_MS = 60000;
@@ -285,6 +286,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (url.pathname === "/retirePayload" && request.method === "POST") return await this.handleRetirePayload(payload);
       if ((url.pathname === "/reconcile" || url.pathname === "/reconcileTask") && request.method === "POST") return await this.handleReconcile(payload);
 
+      if (url.pathname.startsWith("/public/") && request.method === "POST") return this.handlePublic(url.pathname.slice(8), payload);
       if (url.pathname === "/reserveModelQuota" && request.method === "POST") return await this.handleReserveModelQuota(payload);
       if (url.pathname === "/recordModelProviderOutcome" && request.method === "POST") return await this.handleRecordModelProviderOutcome(payload);
       if (url.pathname === "/getJournalContext" && request.method === "GET") {
@@ -315,6 +317,41 @@ export class ThreeDrotsCoordinator extends DurableObject {
       this.safeLog("UNHANDLED_ERROR", { path: url.pathname });
       return new Response(JSON.stringify({ ok: false, error: { code: "INTERNAL_ERROR" } }), { status: 500 });
     }
+  }
+
+
+  handlePublic(action, payload = {}) {
+    const sql = this.ctx.storage.sql;
+    const result = this.ctx.storage.transactionSync(() => {
+      const now = Number.isInteger(payload.now) ? payload.now : Date.now();
+      switch (action) {
+        case "ensureUser": {
+          const user = pub.ensureUser(sql, payload.telegramUserId, now);
+          return { ok: true, data: { user: { id: user.id, referral_code: user.referral_code }, balances: pub.getBalances(sql, user.id, now) } };
+        }
+        case "balances": return { ok: true, data: { balances: pub.getBalances(sql, payload.ownerId, now) } };
+        case "createGeneration": { const r = pub.createGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "markRunning": pub.markGenerationRunning(sql, payload.jobId, now); return { ok: true, data: {} };
+        case "finishGeneration": { const r = pub.finishGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "gallery": return { ok: true, data: { assets: pub.galleryAssets(sql, payload.ownerId) } };
+        case "getAsset": { const r = pub.getAssetForOwner(sql, payload.ownerId, payload.assetId); return r.error ? r : { ok: true, data: { asset: r.asset } }; }
+        case "hdUnlock": { const r = pub.hdUnlock(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "createOrder": { const r = pub.createOrder(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "preCheckout": { const r = pub.validatePreCheckout(sql, { ...payload, now }); return r.ok ? { ok: true, data: r } : { error: r.error, status: 409 }; }
+        case "applyPayment": { const r = pub.applySuccessfulPayment(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "creditReferral": { const r = pub.creditReferral(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "rateLimit": return { ok: true, data: pub.checkRateLimit(sql, { ...payload, now }) };
+        case "claimGeneration": { const r = pub.claimGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "getJob": { const r = pub.getJobForOwner(sql, payload.ownerId, payload.jobId); return r.error ? r : { ok: true, data: r }; }
+        case "reserveAssistant": { const r = pub.reserveAssistant(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "settleAssistant": return { ok: true, data: pub.settleAssistant(sql, { ...payload, now }) };
+        case "deleteAsset": { const r = pub.deleteAsset(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "deleteAccount": { const r = pub.deleteAccount(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        default: return { error: "NOT_FOUND", status: 404 };
+      }
+    });
+    if (result.error) return apiError(result.error, result.status || 400);
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
   }
 
   async handleCreateTask(payload) {

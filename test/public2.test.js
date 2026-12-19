@@ -1,0 +1,138 @@
+import { describe, it, expect } from "vitest";
+import { env, runInDurableObject } from "cloudflare:test";
+import worker from "../src/worker.js";
+import * as pub from "../src/public/store.js";
+import { validateUpload } from "../src/public/upload.js";
+import { storeGenerationOutput } from "../src/public/storage.js";
+import { assistantAvailable, askAssistant } from "../src/public/assistant.js";
+import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
+
+const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
+async function inTx(fn) {
+  return runInDurableObject(stub(), (instance) =>
+    instance.ctx.storage.transactionSync(() => fn(instance.ctx.storage.sql)));
+}
+const T0 = Date.UTC(2026, 11, 19, 14, 0, 0);
+
+describe("public generator slice 2", () => {
+  it("app and legal pages served by worker", async () => {
+    const app = await worker.fetch(new Request("https://x/public/app"), {});
+    expect(app.status).toBe(200);
+    const html = await app.text();
+    expect(html).toContain("Фото генератор &Dr");
+    expect(html).toContain("telegram-web-app.js");
+    expect(html).toContain("Вечер у камина");
+    expect(RECIPES).toHaveLength(8);
+    for (const path of ["/public/terms", "/public/privacy"]) {
+      const page = await worker.fetch(new Request(`https://x${path}`), {});
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("Фото генератор");
+    }
+    expect(appHtml()).toContain("/public/api");
+    expect(legalHtml("privacy")).toContain("Replicate");
+  });
+
+  it("upload validation: formats, heic, size", () => {
+    const small = "data:image/jpeg;base64," + "A".repeat(2000);
+    expect(validateUpload(small).ok).toBe(true);
+    expect(validateUpload(null).dataUrl).toBe(null);
+    expect(validateUpload("data:image/heic;base64," + "A".repeat(2000)).error).toBe("upload_heic_unsupported");
+    expect(validateUpload("data:image/gif;base64," + "A".repeat(2000)).error).toBe("upload_format_unsupported");
+    expect(validateUpload("not-a-data-url").ok).toBe(false);
+    expect(validateUpload("data:image/png;base64,AAAA").error).toBe("upload_too_small");
+  });
+
+  it("queue claim: exactly one processor, stale reclaim, polling view", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2001, T0);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "q1", requestHash: "h", now: T0 });
+      const first = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t1", now: T0 });
+      const second = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t2", now: T0 + 1000 });
+      expect(first.claimed).toBe(true);
+      expect(second.claimed).toBe(false);
+      const stale = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t3", now: T0 + 6 * 60 * 1000 });
+      expect(stale.claimed).toBe(true);
+      expect(pub.getJobForOwner(sql, u.id, a.job.id).job.status).toBe("running");
+      const stranger = pub.ensureUser(sql, 2002, T0);
+      expect(pub.getJobForOwner(sql, stranger.id, a.job.id).error).toBe("forbidden_owner");
+    });
+  });
+
+  it("assistant: unavailable without key, reserve/settle rolling limit", async () => {
+    expect(assistantAvailable({})).toBe(false);
+    expect((await askAssistant({ env: {}, message: "hi" })).outcome).toBe("unavailable");
+    const ok = await askAssistant({
+      env: { GEMINI_API_KEY: "k" }, message: "hi",
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "Привет!" } }] }) }),
+    });
+    expect(ok.text).toBe("Привет!");
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2003, T0);
+      for (let i = 0; i < 10; i++) {
+        const r = pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: `a${i}`, now: T0 });
+        expect(r.source).toBe("free_rolling");
+        pub.settleAssistant(sql, { ownerId: u.id, source: r.source, eventId: r.eventId, success: true, now: T0 });
+      }
+      expect(pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: "a11", now: T0 }).error).toBe("insufficient_resource");
+      expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_assistant_messages.available).toBe(10);
+      const u2 = pub.ensureUser(sql, 2004, T0);
+      const r = pub.reserveAssistant(sql, { ownerId: u2.id, idempotencyKey: "b1", now: T0 });
+      pub.settleAssistant(sql, { ownerId: u2.id, source: r.source, eventId: r.eventId, success: false, now: T0 });
+      expect(pub.getBalances(sql, u2.id, T0).free_assistant_messages.available).toBe(10);
+    });
+  });
+
+  it("rate limit per user bucket", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2005, T0);
+      for (let i = 0; i < 3; i++) {
+        expect(pub.checkRateLimit(sql, { ownerId: u.id, bucket: "generations", limit: 3, windowMs: 60000, now: T0 + i }).allowed).toBe(true);
+      }
+      const blocked = pub.checkRateLimit(sql, { ownerId: u.id, bucket: "generations", limit: 3, windowMs: 60000, now: T0 + 10 });
+      expect(blocked.allowed).toBe(false);
+      expect(blocked.retry_after_ms).toBeGreaterThan(0);
+      expect(pub.checkRateLimit(sql, { ownerId: u.id, bucket: "generations", limit: 3, windowMs: 60000, now: T0 + 61000 }).allowed).toBe(true);
+      expect(pub.checkRateLimit(sql, { ownerId: u.id, bucket: "assistant", limit: 3, windowMs: 60000, now: T0 }).allowed).toBe(true);
+    });
+  });
+
+  it("delete asset and account wipe public data", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2006, T0);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "d1", requestHash: "h", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "pub/u/job/clean.jpg", signedUrl: "pub/u/job/signed.jpg", storageProvider: "r2", signatureStatus: "overlay_plan_only", now: T0 });
+      expect(done.assets[0].signature_status).toBe("overlay_plan_only");
+      const del = pub.deleteAsset(sql, { ownerId: u.id, assetId: done.assets[0].id, now: T0 });
+      expect(del.deleted).toBe(2);
+      expect(del.objectKeys).toContain("pub/u/job/clean.jpg");
+      expect(pub.galleryAssets(sql, u.id)).toHaveLength(0);
+      const wiped = pub.deleteAccount(sql, { ownerId: u.id, now: T0 });
+      expect(wiped.ok).toBe(true);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      const row = sql.exec(`SELECT status FROM pub_users WHERE id=?`, u.id).one();
+      expect(row.status).toBe("deleted");
+    });
+  });
+
+  it("storage: R2 optional, graceful fallback to provider URL", async () => {
+    const noR2 = await storeGenerationOutput({ env: {}, jobId: "j1", ownerId: "u1", outputUrl: "https://img/x.jpg", kind: "free_signed" });
+    expect(noR2.storageProvider).toBe("provider_url");
+    expect(noR2.signatureStatus).toBe("overlay_plan_only");
+    const puts = [];
+    const withR2 = await storeGenerationOutput({
+      env: { PUBLIC_R2: { put: async (k) => puts.push(k) }, PUBLIC_R2_PUBLIC_BASE: "https://cdn.example" },
+      jobId: "j1", ownerId: "u1", outputUrl: "https://img/x.jpg", kind: "free_signed",
+      fetchImpl: async () => ({ ok: true, headers: { get: () => "image/jpeg" }, arrayBuffer: async () => new ArrayBuffer(10) }),
+    });
+    expect(withR2.storageProvider).toBe("r2");
+    expect(puts).toHaveLength(2);
+    expect(withR2.signedUrl).toContain("signed.jpg");
+    const broken = await storeGenerationOutput({
+      env: { PUBLIC_R2: { put: async () => { throw new Error("r2 down"); } } },
+      jobId: "j1", ownerId: "u1", outputUrl: "https://img/x.jpg", kind: "paid_clean",
+      fetchImpl: async () => ({ ok: true, headers: { get: () => "image/jpeg" }, arrayBuffer: async () => new ArrayBuffer(10) }),
+    });
+    expect(broken.storageProvider).toBe("provider_url_fallback");
+    expect(broken.cleanUrl).toBe("https://img/x.jpg");
+  });
+});

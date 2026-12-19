@@ -18,6 +18,8 @@ import { executeTask, runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from
 import { boundText, summarizeJournalEntry } from "./journal.js";
 import { defaultWorkerIds, parseRouting } from "./workers.js";
 import { sendTelegramMessage } from "./telegram.js";
+import { handlePublicWebhook, handlePublicApi } from "./public/routes.js";
+import { appHtml, legalHtml } from "./public/app.js";
 
 export { ThreeDrotsCoordinator };
 
@@ -323,6 +325,17 @@ export default {
       const data = await response.json().catch(() => null);
       return json({ ok: Boolean(data?.ok), telegram: data }, response.ok ? 200 : 502);
     }
+    if (url.pathname === "/public/webhook") {
+      if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+      return handlePublicWebhook(request, env);
+    }
+    if (url.pathname === "/public/app" || url.pathname === "/public/app/") {
+      return new Response(appHtml(), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/public/terms" || url.pathname === "/public/privacy") {
+      return new Response(legalHtml(url.pathname.endsWith("terms") ? "terms" : "privacy"), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+    if (url.pathname.startsWith("/public/api/")) return handlePublicApi(request, env, url, ctx);
     if (url.pathname !== WEBHOOK_PATH) return new Response("Not Found", { status: 404 });
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
 

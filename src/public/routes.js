@@ -1,0 +1,189 @@
+// Public bot webhook + mini-app API. Separate bot token/secret from HQ;
+// no allowlist here, identity comes from verified initData / webhook secret.
+import { publicCall } from "../../coordinator/client.js";
+import { verifyInitData } from "./init-data.js";
+import { generateWithFallback } from "./replicate.js";
+import { PACKAGES } from "./tariffs.js";
+import { validateUpload } from "./upload.js";
+import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
+import { assistantAvailable, askAssistant } from "./assistant.js";
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+}
+function constantTimeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+async function sha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+async function telegramApi(env, method, body) {
+  const res = await fetch(`https://api.telegram.org/bot${env.PUBLIC_TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  return res.json().catch(() => null);
+}
+
+export async function handlePublicWebhook(request, env) {
+  if (!env.PUBLIC_TELEGRAM_WEBHOOK_SECRET || !constantTimeEqual(request.headers.get("X-Telegram-Bot-Api-Secret-Token"), env.PUBLIC_TELEGRAM_WEBHOOK_SECRET)) {
+    return json({ ok: false, error: "UNAUTHORIZED" }, 403);
+  }
+  let update; try { update = await request.json(); } catch { return json({ ok: false, error: "INVALID_JSON" }, 400); }
+
+  if (update.pre_checkout_query) {
+    const q = update.pre_checkout_query;
+    const { user } = await publicCall(env, "ensureUser", { telegramUserId: q.from.id });
+    let ok = true, errorMessage;
+    try {
+      await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
+    } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
+    await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
+    return json({ ok: true });
+  }
+  const msg = update.message;
+  if (msg?.successful_payment) {
+    const p = msg.successful_payment;
+    const { user } = await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+    await publicCall(env, "applyPayment", {
+      ownerId: user.id, invoicePayload: p.invoice_payload, currency: p.currency,
+      totalAmount: p.total_amount, telegramPaymentChargeId: p.telegram_payment_charge_id,
+    });
+    return json({ ok: true });
+  }
+  if (typeof msg?.text === "string" && msg.from?.id) {
+    const start = msg.text.match(/^\/start(?:@\w+)?(?:\s+(\S+))?/);
+    if (start) {
+      if (start[1]) await publicCall(env, "creditReferral", { invitedTelegramId: msg.from.id, referralCode: start[1] }).catch(() => null);
+      else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+      await telegramApi(env, "sendMessage", {
+        chat_id: msg.chat.id,
+        text: "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 2 бесплатные генерации каждые 24 часа.",
+      });
+    }
+  }
+  return json({ ok: true });
+}
+
+async function sessionUser(request, env) {
+  const initData = request.headers.get("X-Telegram-Init-Data") || "";
+  const verified = await verifyInitData(initData, env.PUBLIC_TELEGRAM_BOT_TOKEN);
+  if (!verified.ok) return { error: verified.error, status: 401 };
+  const { user, balances } = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
+  return { user, balances, verified };
+}
+
+
+// Queue processor: claim exactly once, run provider, store output, finish.
+// Called via ctx.waitUntil on create and on polling a queued/stale job.
+export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null, imageUrl = null } = {}) {
+  const claim = await publicCall(env, "claimGeneration", { jobId, claimToken: crypto.randomUUID() });
+  if (!claim.claimed) return claim;
+  const job = claim.job;
+  const result = await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || imageUrl || null });
+  let stored = {};
+  if (result.outcome === "success") {
+    stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
+  }
+  return publicCall(env, "finishGeneration", {
+    jobId, outcome: result.outcome, outputUrl: stored.cleanUrl || result.outputUrl || null,
+    signedUrl: stored.signedUrl || null, storageProvider: stored.storageProvider,
+    signatureStatus: stored.signatureStatus || null,
+    model: result.model, providerRequestId: result.providerRequestId || null, errorCode: result.errorCode || null,
+    botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot",
+  });
+}
+
+async function rateGate(env, ownerId, bucket, limit, windowMs = 60000) {
+  const r = await publicCall(env, "rateLimit", { ownerId, bucket, limit, windowMs });
+  return r.allowed ? null : json({ ok: false, error_code: "rate_limited", retry_after_ms: r.retry_after_ms }, 429);
+}
+
+export async function handlePublicApi(request, env, url, ctx = null) {
+  const path = url.pathname.replace("/public/api", "");
+  let body = {};
+  if (request.method === "POST" || request.method === "DELETE") { try { body = await request.json(); } catch { return json({ ok: false, error_code: "validation_error" }, 400); } }
+  if (path === "/session" && request.method === "POST") {
+    const verified = await verifyInitData(body.initData || "", env.PUBLIC_TELEGRAM_BOT_TOKEN);
+    if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
+    const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
+    return json({ ok: true, user: data.user, balances: data.balances, server_time: Date.now() });
+  }
+  const session = await sessionUser(request, env);
+  if (session.error) return json({ ok: false, error_code: session.error }, session.status);
+  const ownerId = session.user.id;
+  try {
+    if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances });
+    if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
+    if (path === "/generations" && request.method === "POST") {
+      const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
+      const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
+      if (!idempotencyKey || typeof body.prompt !== "string" || !body.prompt.trim()) return json({ ok: false, error_code: "validation_error" }, 400);
+      const upload = validateUpload(body.imageDataUrl);
+      if (!upload.ok) return json({ ok: false, error_code: upload.error }, 400);
+      const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
+      const requestHash = await sha256(JSON.stringify({ prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash });
+      if (!created.cached) {
+        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl, imageUrl: body.imageUrl || null });
+        if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
+      }
+      const { balances } = await publicCall(env, "balances", { ownerId });
+      return json({ ok: true, job: created.job, cached: Boolean(created.cached), balances }, created.cached ? 200 : 202);
+    }
+    const jobMatch = path.match(/^\/generations\/([^/]+)$/);
+    if (jobMatch && request.method === "GET") {
+      const r = await publicCall(env, "getJob", { ownerId, jobId: jobMatch[1] });
+      if (r.job.status === "queued" || r.job.status === "running") {
+        const run = processGenerationJob(env, r.job.id, {});
+        if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
+      }
+      const { balances } = await publicCall(env, "balances", { ownerId });
+      return json({ ok: true, job: r.job, assets: r.assets, balances });
+    }
+    if (path === "/assistant" && request.method === "POST") {
+      const limited = await rateGate(env, ownerId, "assistant", 20); if (limited) return limited;
+      if (typeof body.message !== "string" || !body.message.trim()) return json({ ok: false, error_code: "validation_error" }, 400);
+      if (!assistantAvailable(env)) return json({ ok: false, error_code: "assistant_unavailable" }, 503);
+      const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey || crypto.randomUUID();
+      const reserved = await publicCall(env, "reserveAssistant", { ownerId, idempotencyKey });
+      const answer = await askAssistant({ env, message: body.message.slice(0, 2000), mode: body.mode === "prompt" ? "prompt" : "chat" });
+      const settled = await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: answer.outcome === "success" });
+      if (answer.outcome !== "success") return json({ ok: false, error_code: answer.errorCode, balances: settled.balances }, 502);
+      return json({ ok: true, text: answer.text, balances: settled.balances });
+    }
+    const delAsset = path.match(/^\/assets\/([^/]+)$/);
+    if (delAsset && request.method === "DELETE") {
+      const r = await publicCall(env, "deleteAsset", { ownerId, assetId: delAsset[1] });
+      await deleteStoredObjects({ env, keys: r.objectKeys || [] });
+      return json({ ok: true, deleted: r.deleted });
+    }
+    if (path === "/account" && request.method === "DELETE") {
+      const r = await publicCall(env, "deleteAccount", { ownerId });
+      await deleteStoredObjects({ env, keys: r.objectKeys || [] });
+      return json({ ok: true, deleted: true });
+    }
+    const hd = path.match(/^\/assets\/([^/]+)\/hd-unlock$/);
+    if (hd && request.method === "POST") {
+      const r = await publicCall(env, "hdUnlock", { ownerId, assetId: hd[1], idempotencyKey: request.headers.get("Idempotency-Key") || crypto.randomUUID() });
+      return json({ ok: true, ...r });
+    }
+    if (path === "/orders" && request.method === "POST") {
+      const pkg = PACKAGES[body.packageCode];
+      if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
+      const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.photoCredits} фото${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      let invoiceLink = null;
+      if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
+        const link = await telegramApi(env, "createInvoiceLink", invoice);
+        if (link?.ok) invoiceLink = link.result;
+      }
+      return json({ ok: true, order_id: order.id, invoice, invoice_link: invoiceLink });
+    }
+    return json({ ok: false, error_code: "not_found" }, 404);
+  } catch (error) {
+    return json({ ok: false, error_code: error?.code || "internal_error" }, error?.status || 500);
+  }
+}

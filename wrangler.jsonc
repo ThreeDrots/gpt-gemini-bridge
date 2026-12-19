@@ -16,7 +16,10 @@
       "new_sqlite_classes": ["ThreeDrotsCoordinator"]
     }
   ],
+  // Optional R2 for public generator photos. Create bucket first, then uncomment:
+  // "r2_buckets": [{ "binding": "PUBLIC_R2", "bucket_name": "photo-generator-dr" }],
   "vars": {
+    "PUBLIC_BOT_USERNAME": "PhotoDrotsBot",
     "QWEN_BASE_URL": "https://ws-po5et5aj914qtvlz.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
     "QWEN_MODEL": "qwen3.6-flash",
     "ANTHROPIC_BASE_URL": "https://api.anthropic.com/v1",

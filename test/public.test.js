@@ -1,0 +1,121 @@
+import { describe, it, expect } from "vitest";
+import { env, runInDurableObject } from "cloudflare:test";
+import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js";
+import { shouldFallback, generateWithFallback } from "../src/public/replicate.js";
+import * as pub from "../src/public/store.js";
+
+const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
+async function inTx(fn) {
+  return runInDurableObject(stub(), (instance) =>
+    instance.ctx.storage.transactionSync(() => fn(instance.ctx.storage.sql)));
+}
+const T0 = Date.UTC(2026, 11, 19, 12, 0, 0);
+
+describe("public generator slice 1", () => {
+  it("initData: valid signature passes, tampered and expired fail", async () => {
+    const fields = { auth_date: String(Math.floor(T0 / 1000)), user: JSON.stringify({ id: 777, first_name: "A" }) };
+    const signed = await signInitDataForTest(fields, "pubtoken");
+    expect((await verifyInitData(signed, "pubtoken", { now: T0 })).telegramUserId).toBe(777);
+    expect((await verifyInitData(signed.replace("777", "778"), "pubtoken", { now: T0 })).ok).toBe(false);
+    expect((await verifyInitData(signed, "pubtoken", { now: T0 + 25 * 3600 * 1000 })).error).toBe("init_data_expired");
+    expect((await verifyInitData(signed, "othertoken", { now: T0 })).ok).toBe(false);
+  });
+
+  it("free generation: reserve/consume rolling 24h, double submit idempotent", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 1001, T0);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
+      expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "dog", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h2", now: T0 }).error).toBe("idempotency_conflict");
+      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/1.jpg", model: "bytedance/seedream-4", now: T0 });
+      expect(done.job.status).toBe("ready");
+      expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("signed_preview");
+      const b = pub.getBalances(sql, u.id, T0);
+      expect(b.free_generations.available).toBe(1);
+      expect(b.free_generations.next_return_at).toBe(T0 + 24 * 3600 * 1000);
+      expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_generations.available).toBe(2);
+    });
+  });
+
+  it("definite failure refunds, unknown holds reserve", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 1002, T0);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "f1", requestHash: "h", now: T0 });
+      const failed = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
+      expect(failed.refunded).toBe(true);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "y", resource: "free_rolling", idempotencyKey: "f2", requestHash: "h", now: T0 });
+      const unknown = pub.finishGeneration(sql, { jobId: b.job.id, outcome: "unknown", errorCode: "PROVIDER_TIMEOUT_UNKNOWN", now: T0 });
+      expect(unknown.refunded).toBe(false);
+      expect(unknown.job.reconciliation_deadline).toBeGreaterThan(T0);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(1);
+    });
+  });
+
+  it("owner isolation: foreign asset and sealed clean original forbidden", async () => {
+    await inTx((sql) => {
+      const owner = pub.ensureUser(sql, 1003, T0);
+      const stranger = pub.ensureUser(sql, 1004, T0);
+      const a = pub.createGeneration(sql, { ownerId: owner.id, prompt: "x", resource: "free_rolling", idempotencyKey: "o1", requestHash: "h", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/2.jpg", now: T0 });
+      expect(pub.getAssetForOwner(sql, stranger.id, done.assets[0].id).error).toBe("forbidden_owner");
+      const clean = sql.exec(`SELECT id FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, a.job.id).one();
+      expect(pub.getAssetForOwner(sql, owner.id, clean.id).error).toBe("forbidden_owner");
+      expect(pub.galleryAssets(sql, stranger.id)).toHaveLength(0);
+    });
+  });
+
+  it("Stars payment idempotent: double webhook grants once, v19 packages", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 1005, T0);
+      const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_100", now: T0 });
+      const pay = { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 100, telegramPaymentChargeId: "charge_1", now: T0 };
+      const first = pub.applySuccessfulPayment(sql, pay);
+      const second = pub.applySuccessfulPayment(sql, pay);
+      expect(second.cached).toBe(true);
+      expect(first.balances.photo_credits).toBe(12);
+      expect(pub.getBalances(sql, u.id, T0).assistant_messages).toBe(100);
+      const bad = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 }).order;
+      expect(pub.validatePreCheckout(sql, { ownerId: u.id, invoicePayload: bad.invoice_payload, currency: "XTR", totalAmount: 999, now: T0 }).ok).toBe(false);
+    });
+  });
+
+  it("HD unlock same asset once, repeat free; referral once per 24h", async () => {
+    await inTx((sql) => {
+      const inviter = pub.ensureUser(sql, 1006, T0);
+      const r1 = pub.creditReferral(sql, { invitedTelegramId: 1007, referralCode: inviter.referral_code, now: T0 });
+      expect(r1.credited).toBe(true);
+      const r2 = pub.creditReferral(sql, { invitedTelegramId: 1008, referralCode: inviter.referral_code, now: T0 + 1000 });
+      expect(r2.credited).toBe(false); expect(r2.reason).toBe("rolling_24h_limit");
+      expect(pub.creditReferral(sql, { invitedTelegramId: 1007, referralCode: inviter.referral_code, now: T0 + 25 * 3600 * 1000 }).credited).toBe(false);
+      expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(1);
+
+      const a = pub.createGeneration(sql, { ownerId: inviter.id, prompt: "x", resource: "free_rolling", idempotencyKey: "hd1", requestHash: "h", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/3.jpg", now: T0 });
+      const unlock = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u1", now: T0 });
+      expect(unlock.asset.kind).toBe("hd_unlocked");
+      expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(0);
+      const repeat = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u2", now: T0 });
+      expect(repeat.cached).toBe(true);
+    });
+  });
+
+  it("fallback policy: only definite technical failure, never moderated/unknown", async () => {
+    expect(shouldFallback("definite_failure")).toBe(true);
+    expect(shouldFallback("moderated")).toBe(false);
+    expect(shouldFallback("unknown")).toBe(false);
+    let calls = 0;
+    const moderated = await generateWithFallback({
+      env: { REPLICATE_API_TOKEN: "t" }, prompt: "x",
+      fetchImpl: async () => { calls++; return { ok: true, status: 200, json: async () => ({ id: "p1", status: "failed", error: "NSFW content flagged" }) }; },
+    });
+    expect(moderated.outcome).toBe("moderated"); expect(calls).toBe(1);
+    calls = 0;
+    const timeout = await generateWithFallback({
+      env: { REPLICATE_API_TOKEN: "t" }, prompt: "x",
+      fetchImpl: async () => { calls++; throw new Error("timeout"); },
+    });
+    expect(timeout.outcome).toBe("unknown"); expect(calls).toBe(1);
+  });
+});
