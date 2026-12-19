@@ -35,7 +35,7 @@ button.ghost{background:var(--card);color:var(--text);border:1px solid #262626}
 textarea,input{width:100%;background:#1c1c1c;color:var(--text);border:1px solid #2c2c2c;border-radius:18px;padding:14px;font-size:16px;line-height:1.45}
 .card{background:var(--card);border:1px solid #262626;border-radius:24px;padding:18px;margin:14px 0}
 .gallery{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.gallery figure{margin:0;position:relative}.gallery img{width:100%;border-radius:14px;display:block}
+.gallery figure{margin:0;position:relative}.gallery button{padding:10px 14px;font-size:14px;margin-top:8px;width:100%}.gallery img{width:100%;border-radius:14px;display:block}
 .sig{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12px;background:rgba(20,16,12,.55);padding:4px;border-radius:8px}
 .muted{color:var(--muted);font-size:13px}.err{color:#ff9c8a}
 nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92);display:flex;justify-content:space-around;padding:12px;border:1px solid #2c2c2c;border-radius:24px}
@@ -68,7 +68,7 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <div id="asstOut" class="muted"></div></div>
 </section>
 
-<section id="tab-gallery" hidden><h3 style="letter-spacing:1px;color:var(--muted)">ТВОИ ГЕНЕРАЦИИ</h3><div class="gallery" id="gallery"></div></section>
+<section id="tab-gallery" hidden><h3 style="font-family:Georgia,serif;font-size:28px;margin:8px 0 2px">Моя галерея</h3><div class="muted">только твои фото, никому не показываем</div><div class="gallery" id="gallery" style="margin-top:14px"></div><h3 style="font-family:Georgia,serif;font-size:26px">Витрина примеров</h3><div class="muted">Это примеры образов, а не твои фото.</div><div class="row" id="showcase"></div></section>
 
 <section id="tab-profile" hidden>
 <div class="card"><h3>Баланс</h3><div id="balance" class="muted"></div></div>
@@ -96,7 +96,7 @@ function renderBalances(b){if(!b)return;$("counters").innerHTML=
  "<span class=chip>Чистые HD: "+b.photo_credits+"</span>";
  $("balance").textContent="Фото бесплатно: "+b.free_generations.available+"/"+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+" · Помощник бесплатно: "+b.free_assistant_messages.available+"/"+b.free_assistant_messages.limit+" · Куплено фото: "+b.photo_credits+" · HD за друга: "+b.referral_hd_credits+" · Сообщений куплено: "+b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
-$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
+$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
 $("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;renderBalances(s.balances);await loadGallery();}catch(e){$("status").innerHTML='<span class=err>Открой приложение внутри Telegram-бота.</span>';}}
