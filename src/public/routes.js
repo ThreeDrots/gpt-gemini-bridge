@@ -32,6 +32,8 @@ export async function handlePublicWebhook(request, env) {
     return json({ ok: false, error: "UNAUTHORIZED" }, 403);
   }
   let update; try { update = await request.json(); } catch { return json({ ok: false, error: "INVALID_JSON" }, 400); }
+  const dedup = await publicCall(env, "markWebhookUpdate", { updateId: update.update_id }).catch(() => null);
+  if (dedup?.duplicate) return json({ ok: true, duplicate: true });
 
   if (update.pre_checkout_query) {
     const q = update.pre_checkout_query;
@@ -119,10 +121,11 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);
     if (photo && request.method === "GET") {
+      const limited = await rateGate(env, ownerId, "photo", 120); if (limited) return limited;
       const { asset } = await publicCall(env, "getAsset", { ownerId, assetId: photo[1] });
       const key = asset.object_key;
       if (!key) return json({ ok: false, error_code: "not_found" }, 404);
-      if (/^https?:\/\//.test(key)) return Response.redirect(key, 302);
+      if (/^https?:\/\//.test(key)) { const upstream = await fetch(key); if (!upstream.ok) return json({ ok: false, error_code: "not_found" }, 404); return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "image/jpeg", "Cache-Control": "private, max-age=3600" } }); }
       const obj = env.PUBLIC_R2 ? await env.PUBLIC_R2.get(key) : null;
       if (!obj) return json({ ok: false, error_code: "not_found" }, 404);
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=3600" } });
@@ -177,10 +180,12 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     }
     const hd = path.match(/^\/assets\/([^/]+)\/hd-unlock$/);
     if (hd && request.method === "POST") {
+      const limited = await rateGate(env, ownerId, "hd_unlock", 20); if (limited) return limited;
       const r = await publicCall(env, "hdUnlock", { ownerId, assetId: hd[1], idempotencyKey: request.headers.get("Idempotency-Key") || crypto.randomUUID() });
       return json({ ok: true, ...r });
     }
     if (path === "/orders" && request.method === "POST") {
+      const limited = await rateGate(env, ownerId, "orders", 20); if (limited) return limited;
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });

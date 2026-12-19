@@ -417,5 +417,12 @@ export const MIGRATIONS = [
       sql.exec(`CREATE INDEX IF NOT EXISTS idx_pub_jobs_queue ON pub_generation_jobs(status, created_at);`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (14, 'v14_public_generator_slice2', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ queue: 'polling_claim', assistant: true, rateLimit: true, deletion: true }), migrationNow);
     }
+  },
+  {
+    version: 15,
+    apply(sql, migrationNow) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_webhook_updates (update_id INTEGER NOT NULL PRIMARY KEY, created_at INTEGER NOT NULL);`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (15, 'v15_public_webhook_dedup', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookDedup: true }), migrationNow);
+    }
   }
 ];

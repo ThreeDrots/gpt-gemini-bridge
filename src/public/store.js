@@ -166,7 +166,9 @@ export function hdUnlock(sql, { ownerId, assetId, idempotencyKey, now = Date.now
   if (!source) return { error: "insufficient_resource", status: 409 };
   const clean = one(sql, `SELECT * FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, asset.generation_job_id);
   if (!clean) return { error: "not_found", status: 404 };
-  sql.exec(`UPDATE pub_balances SET available=available-1, updated_at=? WHERE owner_user_id=? AND resource_kind=?`, now, ownerId, source);
+  sql.exec(`UPDATE pub_balances SET available=available-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>0`, now, ownerId, source);
+  const changed = one(sql, `SELECT changes() AS c`);
+  if (!changed || changed.c !== 1) return { error: "insufficient_resource", status: 409 };
   const unlockId = uid("hd");
   sql.exec(`INSERT INTO pub_hd_unlocks (id, owner_user_id, source_asset_id, hd_asset_id, credit_source, status, idempotency_key, created_at, unlocked_at)
     VALUES (?,?,?,?,?,'unlocked',?,?,?)`, unlockId, ownerId, assetId, clean.id, source, idempotencyKey, now, now);
@@ -312,4 +314,12 @@ export function deleteAccount(sql, { ownerId, now = Date.now() }) {
   }
   sql.exec(`UPDATE pub_users SET status='deleted', deleted_at=?, referral_code=? WHERE id=?`, now, `deleted-${ownerId}`, ownerId);
   return { ok: true, objectKeys: assets.flatMap(a => [a.object_key, a.signed_object_key]).filter(k => k && !k.startsWith("http")) };
+}
+
+export function markWebhookUpdate(sql, { updateId, now = Date.now() }) {
+  if (!Number.isInteger(updateId)) return { duplicate: false };
+  const existing = one(sql, `SELECT update_id FROM pub_webhook_updates WHERE update_id=?`, updateId);
+  if (existing) return { duplicate: true };
+  sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at) VALUES (?,?)`, updateId, now);
+  return { duplicate: false };
 }
