@@ -342,6 +342,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
         case "creditReferral": { const r = pub.creditReferral(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
         case "markWebhookUpdate": return { ok: true, data: pub.markWebhookUpdate(sql, { ...payload, now }) };
         case "completeWebhookUpdate": return { ok: true, data: pub.completeWebhookUpdate(sql, { ...payload, now }) };
+        case "verifyWebhookClaim": return { ok: true, data: pub.verifyWebhookClaim(sql, payload) };
         case "rateLimit": return { ok: true, data: pub.checkRateLimit(sql, { ...payload, now }) };
         case "claimGeneration": { const r = pub.claimGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
         case "getJob": { const r = pub.getJobForOwner(sql, payload.ownerId, payload.jobId); return r.error ? r : { ok: true, data: r }; }

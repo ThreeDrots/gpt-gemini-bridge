@@ -340,5 +340,11 @@ export function markWebhookUpdate(sql, { updateId, now = Date.now() }) {
 }
 export function completeWebhookUpdate(sql, { updateId, claimToken = null, now = Date.now() }) {
   sql.exec(`UPDATE pub_webhook_updates SET status='completed', completed_at=? WHERE update_id=? AND claim_token=?`, now, updateId, claimToken);
-  return { ok: true };
+  const changed = one(sql, `SELECT changes() AS c`);
+  return { ok: Boolean(changed && changed.c === 1) };
+}
+
+export function verifyWebhookClaim(sql, { updateId, claimToken }) {
+  const row = one(sql, `SELECT claim_token, status FROM pub_webhook_updates WHERE update_id=?`, updateId);
+  return { ok: Boolean(row && row.status === 'processing' && row.claim_token === claimToken) };
 }

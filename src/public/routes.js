@@ -43,9 +43,8 @@ export async function handlePublicWebhook(request, env) {
     try {
       await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
     } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
-    await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
-    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
-    return json({ ok: true });
+    if (await claimStillMine(env, update, dedup)) await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
+    return completeWebhook(env, update, dedup);
   }
   const msg = update.message;
   if (msg?.successful_payment) {
@@ -55,24 +54,30 @@ export async function handlePublicWebhook(request, env) {
       ownerId: user.id, invoicePayload: p.invoice_payload, currency: p.currency,
       totalAmount: p.total_amount, telegramPaymentChargeId: p.telegram_payment_charge_id,
     });
-    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
-    return json({ ok: true });
+    return completeWebhook(env, update, dedup);
   }
   if (typeof msg?.text === "string" && msg.from?.id) {
     const start = msg.text.match(/^\/start(?:@\w+)?(?:\s+(\S+))?/);
     if (start) {
       if (start[1]) await publicCall(env, "creditReferral", { invitedTelegramId: msg.from.id, referralCode: start[1] }).catch(() => null);
       else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
-      await telegramApi(env, "sendMessage", {
+      if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
         text: "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 2 бесплатные генерации каждые 24 часа.",
       });
     }
   }
-  await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
-  return json({ ok: true });
+  return completeWebhook(env, update, dedup);
 }
 
+async function completeWebhook(env, update, dedup) {
+  const r = await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
+  return r?.ok ? json({ ok: true }) : json({ ok: false, error: "STALE_CLAIM" }, 409);
+}
+async function claimStillMine(env, update, dedup) {
+  const r = await publicCall(env, "verifyWebhookClaim", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
+  return Boolean(r?.ok);
+}
 async function sessionUser(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data") || "";
   const verified = await verifyInitData(initData, env.PUBLIC_TELEGRAM_BOT_TOKEN);
