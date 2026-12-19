@@ -39,7 +39,7 @@ textarea,input{width:100%;background:#1c1c1c;color:var(--text);border:1px solid 
 .sig{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12px;background:rgba(20,16,12,.55);padding:4px;border-radius:8px}
 .muted{color:var(--muted);font-size:13px}.err{color:#ff9c8a}
 nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92);display:flex;justify-content:space-around;padding:12px;border:1px solid #2c2c2c;border-radius:24px}
-nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;font-size:14px;flex:1}nav button.on{color:var(--gold)}
+nav button{background:none;color:var(--muted);font-weight:600;padding:8px 2px;font-size:13px;flex:1;white-space:nowrap}nav button.on{color:var(--gold)}
 </style></head><body>
 <div id="homehead"><div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;bottom:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
 <div class="sub">Загрузи фото или опиши образ — получи фото в HD. Твоё лицо сохраняется.</div>
