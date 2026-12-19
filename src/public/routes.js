@@ -117,6 +117,16 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   try {
     if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances });
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
+    const photo = path.match(/^\/photo\/([^/]+)$/);
+    if (photo && request.method === "GET") {
+      const { asset } = await publicCall(env, "getAsset", { ownerId, assetId: photo[1] });
+      const key = asset.object_key;
+      if (!key) return json({ ok: false, error_code: "not_found" }, 404);
+      if (/^https?:\/\//.test(key)) return Response.redirect(key, 302);
+      const obj = env.PUBLIC_R2 ? await env.PUBLIC_R2.get(key) : null;
+      if (!obj) return json({ ok: false, error_code: "not_found" }, 404);
+      return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=3600" } });
+    }
     if (path === "/generations" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
