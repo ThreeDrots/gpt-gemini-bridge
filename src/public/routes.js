@@ -202,6 +202,18 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       await deleteStoredObjects({ env, keys: r.objectKeys || [] });
       return json({ ok: true, deleted: true });
     }
+    const sendAsset = path.match(/^\/assets\/([^/]+)\/send$/);
+    if (sendAsset && request.method === "POST") {
+      const { asset } = await publicCall(env, "getAsset", { ownerId, assetId: sendAsset[1] });
+      const key = asset.object_key; if (!key) return json({ ok:false, error_code:"not_found" },404);
+      let blob;
+      if (/^https:\/\//.test(key)) { const up = await fetch(key); if (!up.ok) return json({ ok:false, error_code:"not_found" },404); blob = await up.blob(); }
+      else { const obj = env.PUBLIC_R2 ? await env.PUBLIC_R2.get(key) : null; if (!obj) return json({ ok:false, error_code:"not_found" },404); blob = new Blob([await obj.arrayBuffer()], { type: obj.httpMetadata?.contentType || "image/jpeg" }); }
+      const form = new FormData(); form.append("chat_id", String(session.user.telegram_user_id)); form.append("photo", blob, "photo-dr.jpg"); form.append("caption", "Твоё фото &Dr ❤️");
+      const tgRes = await fetch(`https://api.telegram.org/bot${env.PUBLIC_TELEGRAM_BOT_TOKEN}/sendPhoto`, { method:"POST", body:form });
+      if (!tgRes.ok) return json({ ok:false, error_code:"send_failed" },502);
+      return json({ ok:true, sent:true });
+    }
     const hd = path.match(/^\/assets\/([^/]+)\/hd-unlock$/);
     if (hd && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "hd_unlock", 20); if (limited) return limited;
