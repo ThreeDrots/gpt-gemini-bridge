@@ -138,7 +138,7 @@ $("asstSend").onclick=async()=>{try{const r=await api("/assistant",{method:"POST
 document.querySelectorAll("[data-buy]").forEach(b=>b.onclick=async()=>{try{const o=await api("/orders",{method:"POST",body:JSON.stringify({packageCode:b.dataset.buy})});if(o.invoice_link&&tg&&tg.openInvoice){tg.openInvoice(o.invoice_link,st=>{if(st==="paid")refresh();});}else alert("Оплата откроется внутри Telegram.");}catch(e){alert("Ошибка: "+e.message);}});
 $("refShare").onclick=()=>{const link="https://t.me/PhotoDrotsBot?start="+(referralCode||"");if(tg&&tg.openTelegramLink)tg.openTelegramLink("https://t.me/share/url?url="+encodeURIComponent(link));else prompt("Ссылка для друга",link);};
 $("deleteAccount").onclick=async()=>{if(confirm("Удалить аккаунт, фото и баланс? Это нельзя отменить.")){await api("/account",{method:"DELETE"});$("status").textContent="Аккаунт удалён.";}};
-document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button").forEach(x=>x.classList.remove("on"));b.classList.add("on");["home","gallery","assistant","profile"].forEach(t=>$("tab-"+t).hidden=t!==b.dataset.tab);});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button").forEach(x=>x.classList.remove("on"));b.classList.add("on");["home","gallery","assistant","profile"].forEach(t=>$("tab-"+t).hidden=t!==b.dataset.tab);$("homehead").style.display=b.dataset.tab==="home"?"":"none";window.scrollTo(0,0);});
 refresh();
 </script></body></html>`;
 }
