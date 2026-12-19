@@ -51,7 +51,7 @@ nav button{background:none;color:var(--muted);font-weight:600;padding:8px 2px;fo
 <div class="card">
 <label class="muted">Твоё фото (необязательно) · после генерации не храним без согласия</label>
 <label class="ghost" style="display:block;text-align:center;padding:14px;border-radius:14px;cursor:pointer">Выбрать фото<input type="file" id="photo" accept="image/jpeg,image/png,image/webp" style="display:none"></label>
-<div id="photoName" class="muted"></div>
+<div id="photoName" class="muted"></div><img id="photoPreview" style="display:none;width:120px;height:150px;object-fit:cover;border-radius:14px;margin:8px 0;border:2px solid var(--gold)">
 <label class="muted">Или опиши образ своими словами</label>
 <textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт ниже"></textarea>
 <label class="muted">Какое фото создаём</label>
@@ -118,7 +118,7 @@ function renderBalances(b){if(!b)return;lastBalances=b;$("counters").innerHTML=
 const RECIPES=${JSON.stringify(RECIPES)};
 $("hero").style.backgroundImage="url("+RECIPES[1].img+")";$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
-$("resource").onchange=updateSummary;$("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
+$("resource").onchange=updateSummary;$("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="✓ Фото загружено: "+f.name;$("photoPreview").src=photoDataUrl;$("photoPreview").style.display="block";};rd.readAsDataURL(f);};
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;renderBalances(s.balances);await loadGallery();}catch(e){$("status").innerHTML='<span class=err>Открой приложение внутри Telegram-бота.</span>';}}
 async function loadGallery(){try{const g=await api("/gallery");$("homeGenText").textContent=g.assets.length?("У тебя уже "+g.assets.length+" фото в галерее."):"Здесь появятся твои фото. Первое — бесплатно, с подписью &Dr.";$("gallery").innerHTML=g.assets.map(a=>'<figure><img data-photo="'+a.id+'" alt=""><figcaption class="muted">'+(a.kind==="signed_preview"?"С подписью &Dr":"Чистое HD")+'</figcaption>'+(a.kind==="signed_preview"?'<button data-hd="'+a.id+'">Открыть чистое HD</button>':"")+'<button class="ghost" data-del="'+a.id+'">Удалить</button></figure>').join("")||'<p class="muted">Здесь появятся твои фото</p>';
 document.querySelectorAll("[data-photo]").forEach(async img=>{try{const r=await fetch("/public/api/photo/"+img.dataset.photo,{headers:{"X-Telegram-Init-Data":initData}});if(r.ok)img.src=URL.createObjectURL(await r.blob());}catch(e){}});
