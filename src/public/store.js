@@ -158,6 +158,8 @@ export function getAssetForOwner(sql, ownerId, assetId) {
 export function hdUnlock(sql, { ownerId, assetId, idempotencyKey, now = Date.now() }) {
   const asset = one(sql, `SELECT * FROM pub_photo_assets WHERE id=?`, assetId);
   if (!asset || asset.owner_user_id !== ownerId) return { error: "forbidden_owner", status: 403 };
+  const byKey = one(sql, `SELECT * FROM pub_hd_unlocks WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
+  if (byKey && byKey.source_asset_id !== assetId) return { error: "idempotency_conflict", status: 409 };
   const existing = one(sql, `SELECT * FROM pub_hd_unlocks WHERE owner_user_id=? AND source_asset_id=? AND status='unlocked'`, ownerId, assetId);
   if (existing) return { ok: true, unlock: existing, asset: galleryAssets(sql, ownerId, asset.generation_job_id).find(a => a.kind === "hd_unlocked") || null, cached: true };
   if (asset.kind !== "signed_preview") return { error: "validation_error", status: 400 };
@@ -198,7 +200,7 @@ export function validatePreCheckout(sql, { ownerId, invoicePayload, currency, to
 // Idempotent by telegram_payment_charge_id: repeat webhook grants nothing.
 export function applySuccessfulPayment(sql, { ownerId, invoicePayload, currency, totalAmount, telegramPaymentChargeId, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_payments WHERE telegram_payment_charge_id=?`, telegramPaymentChargeId);
-  if (existing) return { ok: true, payment: existing, cached: true };
+  if (existing) { if (existing.owner_user_id !== ownerId) return { error: "payment_owner_mismatch", status: 409 }; return { ok: true, payment: existing, cached: true }; }
   const check = validatePreCheckout(sql, { ownerId, invoicePayload, currency, totalAmount, now });
   if (!check.ok) return { error: check.error, status: 409 };
   const order = check.order;
@@ -264,6 +266,8 @@ export function getJobForOwner(sql, ownerId, jobId) {
 export function reserveAssistant(sql, { ownerId, idempotencyKey, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_rolling_events WHERE owner_user_id=? AND idempotency_key=?`, ownerId, `asst:${idempotencyKey}`);
   if (existing) return { ok: true, cached: true, source: "free_rolling", eventId: existing.id };
+  const paidExisting = one(sql, `SELECT * FROM pub_ledger WHERE idempotency_key=?`, `asst-reserve:${idempotencyKey}`);
+  if (paidExisting) return { ok: true, cached: true, source: "paid", eventId: idempotencyKey };
   const free = rollingState(sql, ownerId, "free_assistant_message", FREE_ASSISTANT_LIMIT, now);
   if (free.available >= 1) {
     const id = uid("evt");
