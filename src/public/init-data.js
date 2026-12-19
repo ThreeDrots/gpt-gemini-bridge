@@ -10,7 +10,7 @@ function constantTimeEqual(a, b) {
   let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return r === 0;
 }
-export async function verifyInitData(initData, botToken, { now = Date.now(), maxAgeMs = 24 * 3600 * 1000 } = {}) {
+export async function verifyInitData(initData, botToken, { now = Date.now(), maxAgeMs = 2 * 3600 * 1000 } = {}) {
   if (typeof initData !== "string" || !initData || !botToken) return { ok: false, error: "unauthorized" };
   const params = new URLSearchParams(initData);
   const hash = params.get("hash");

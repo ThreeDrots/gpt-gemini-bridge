@@ -75,7 +75,7 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     sql.exec(`INSERT INTO pub_rolling_events (id, owner_user_id, resource_kind, related_type, related_id, status, reserved_at, idempotency_key, created_at)
       VALUES (?,?, 'free_generation','generation_job',?,'reserved',?,?,?)`, uid("evt"), ownerId, jobId, now, `gen:${idempotencyKey}`, now);
   } else {
-    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind='photo_credits'`, now, ownerId);
+    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind='photo_credits' AND available>0`, now, ownerId);
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
       VALUES (?,?,'photo_credits','reserve',-1,'generation_job',?,?,?)`, uid("led"), ownerId, jobId, `gen-reserve:${jobId}`, now);
   }
@@ -272,7 +272,7 @@ export function reserveAssistant(sql, { ownerId, idempotencyKey, now = Date.now(
     return { ok: true, source: "free_rolling", eventId: id };
   }
   if (balance(sql, ownerId, "assistant_messages").available >= 1) {
-    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind='assistant_messages'`, now, ownerId);
+    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind='assistant_messages' AND available>0`, now, ownerId);
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
       VALUES (?,?,'assistant_messages','reserve',-1,'assistant_message',?,?,?)`, uid("led"), ownerId, idempotencyKey, `asst-reserve:${idempotencyKey}`, now);
     return { ok: true, source: "paid", eventId: idempotencyKey };
