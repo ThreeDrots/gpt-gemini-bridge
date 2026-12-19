@@ -433,5 +433,13 @@ export const MIGRATIONS = [
       if (!cols.includes('completed_at')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN completed_at INTEGER;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (16, 'v16_webhook_processing_state', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookState: true }), migrationNow);
     }
+  },
+  {
+    version: 17,
+    apply(sql, migrationNow) {
+      const cols = sql.exec(`PRAGMA table_info(pub_webhook_updates)`).toArray().map(r => r.name);
+      if (!cols.includes('claimed_at')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN claimed_at INTEGER;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (17, 'v17_webhook_claim_lease', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookLeaseMs: 60000 }), migrationNow);
+    }
   }
 ];

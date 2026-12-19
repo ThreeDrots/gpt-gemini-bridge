@@ -92,7 +92,7 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   const job = one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId);
   if (!job) return { error: "not_found", status: 404 };
   if (["ready", "failed_definite", "moderated"].includes(job.status)) return { ok: true, job, cached: true };
-  if (claimToken && job.claim_token && job.claim_token !== claimToken) return { error: "stale_claim", status: 409 };
+  if (job.claim_token && job.claim_token !== claimToken) return { error: "stale_claim", status: 409 };
   sql.exec(`INSERT INTO pub_provider_attempts (id, owner_user_id, generation_job_id, provider, model, attempt_no, outcome, provider_request_id, error_code, created_at)
     VALUES (?,?,?,'replicate',?,1,?,?,?,?) ON CONFLICT(generation_job_id, attempt_no) DO NOTHING`,
     uid("att"), job.owner_user_id, jobId, model, outcome === "success" ? "definite_success" : outcome, providerRequestId, errorCode, now);
@@ -289,6 +289,9 @@ export function settleAssistant(sql, { ownerId, source, eventId, success, now = 
     if (success) sql.exec(`UPDATE pub_rolling_events SET status='consumed', consumed_at=?, returns_at=? WHERE id=? AND status='reserved'`, now, now + ROLLING_WINDOW_MS, eventId);
     else sql.exec(`UPDATE pub_rolling_events SET status='released', released_at=? WHERE id=? AND status='reserved'`, now, eventId);
   } else if (source === "paid") {
+    const settled = one(sql, `SELECT * FROM pub_ledger WHERE idempotency_key=?`, `asst-settle:${eventId}`);
+    if (settled) return { ok: true, cached: true, balances: getBalances(sql, ownerId, now) };
+    sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at) VALUES (?,?,'assistant_messages',?,0,'assistant_message',?,?,?)`, uid("led"), ownerId, success ? 'consume' : 'release', eventId, `asst-settle:${eventId}`, now);
     if (success) {
       sql.exec(`UPDATE pub_balances SET reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind='assistant_messages' AND reserved>0`, now, ownerId);
     } else {
@@ -325,7 +328,9 @@ export function markWebhookUpdate(sql, { updateId, now = Date.now() }) {
   if (!Number.isInteger(updateId)) return { duplicate: false };
   const existing = one(sql, `SELECT * FROM pub_webhook_updates WHERE update_id=?`, updateId);
   if (existing && existing.status === 'completed') return { duplicate: true };
-  if (!existing) sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at, status) VALUES (?,?, 'processing')`, updateId, now);
+  if (existing && existing.claimed_at && existing.claimed_at > now - 60000) return { duplicate: true, processing: true };
+  if (!existing) sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at, status, claimed_at) VALUES (?,?, 'processing', ?)`, updateId, now, now);
+  else sql.exec(`UPDATE pub_webhook_updates SET claimed_at=? WHERE update_id=?`, now, updateId);
   return { duplicate: false };
 }
 export function completeWebhookUpdate(sql, { updateId, now = Date.now() }) {

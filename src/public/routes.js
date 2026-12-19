@@ -84,12 +84,12 @@ async function sessionUser(request, env) {
 
 // Queue processor: claim exactly once, run provider, store output, finish.
 // Called via ctx.waitUntil on create and on polling a queued/stale job.
-export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null, imageUrl = null } = {}) {
+export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null } = {}) {
   const claimToken = crypto.randomUUID();
   const claim = await publicCall(env, "claimGeneration", { jobId, claimToken });
   if (!claim.claimed) return claim;
   const job = claim.job;
-  const result = await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || imageUrl || null });
+  const result = await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || null });
   let stored = {};
   if (result.outcome === "success") {
     stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
@@ -145,7 +145,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const requestHash = await sha256(JSON.stringify({ prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
       const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash });
       if (!created.cached) {
-        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl, imageUrl: null });
+        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl });
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
       const { balances } = await publicCall(env, "balances", { ownerId });
