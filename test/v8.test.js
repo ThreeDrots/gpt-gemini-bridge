@@ -383,9 +383,12 @@ describe("Three Drots V8 slice 1", () => {
     await expect(runPreparedExecution({
       payload: { operation: "telegram_message", modelRoute: "placeholder", normalizedText: "slow" },
       prepare: async () => ({ claimEpoch: 1 }),
-      execute: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        return "slow reply";
+      execute: async (_payload, _prepared, signal) => {
+        await new Promise((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", resolve, { once: true });
+        });
+        return "aborted reply";
       },
       heartbeat: async () => { throw Object.assign(new Error("stale"), { code: "INVALID_CLAIM_EPOCH" }); },
       heartbeatIntervalMs: 1,

@@ -33,13 +33,13 @@ export async function prepareExecution(prepare) {
   return prepare();
 }
 
-export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null, deadlineAt = null } = {}) {
+export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null, deadlineAt = null, signal = null } = {}) {
   if (payload.modelRoute === "routing_error") return payload.normalizedText;
   if (payload.operation === "telegram_start" || payload.modelRoute === "system" ||
       payload.modelRoute === "placeholder" || !payload.normalizedText) {
     return placeholderReply(payload);
   }
-  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota, deadlineAt });
+  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota, deadlineAt, signal });
   return result.reply;
 }
 
@@ -59,6 +59,7 @@ export async function runPreparedExecution({
   let heartbeatError = null;
   let heartbeatInFlight = null;
   let timer = null;
+  const abortController = new AbortController();
 
   if (heartbeat) {
     const interval = resolveHeartbeatIntervalMs(heartbeatIntervalMs);
@@ -66,7 +67,7 @@ export async function runPreparedExecution({
       if (heartbeatInFlight || heartbeatError) return;
       heartbeatInFlight = Promise.resolve()
         .then(() => heartbeat(prepared))
-        .catch((error) => { heartbeatError = error; })
+        .catch((error) => { heartbeatError = error; abortController.abort(error); })
         .finally(() => { heartbeatInFlight = null; });
     }, interval);
     // Node-style timers support unref; Workers timers may not.
@@ -74,7 +75,7 @@ export async function runPreparedExecution({
   }
 
   try {
-    const reply = await execute(payload, prepared);
+    const reply = await execute(payload, prepared, abortController.signal);
     if (heartbeatInFlight) await heartbeatInFlight;
     if (heartbeatError) throw heartbeatError;
     const result = await finalizeExecution(finalize, prepared, reply);

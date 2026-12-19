@@ -222,7 +222,7 @@ async function processMessage(message, updateId, env) {
         }
         return claim;
       },
-      execute: async (taskPayload, prepared) => {
+      execute: async (taskPayload, prepared, signal) => {
         let journalContextText = "";
         // Closed tasks are fully isolated: no journal read, no journal write.
         if (taskPayload.operation !== "telegram_start" && taskPayload.normalizedText &&
@@ -240,6 +240,7 @@ async function processMessage(message, updateId, env) {
           env, journalContextText,
           deadlineAt: prepared?.executionDeadline ?? task.executionDeadline ?? null,
           reserveQuota: ({ provider, limit }) => reserveModelQuota(env, { provider, limit }),
+          signal,
         });
       },
       heartbeat: async (claim) => heartbeat(env, {

@@ -126,6 +126,7 @@ export async function callChatModel(worker, messages, {
   fetchImpl = globalThis.fetch,
   timeoutMs = resolveModelTimeoutMs(env),
   maxTokens = resolveModelMaxTokens(env),
+  signal = null,
 } = {}) {
   if (!worker?.apiKey || !worker?.baseUrl || !worker?.model || worker.configError) {
     throw new ModelProviderError("Worker is not configured", {
@@ -176,11 +177,23 @@ export async function callChatModel(worker, messages, {
       method: "POST",
       headers: request.headers,
       body: JSON.stringify(request.body),
-      signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(timeoutMs)
-        : undefined,
+      signal: (() => {
+        const timeoutSignal = typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(timeoutMs)
+          : null;
+        if (signal && timeoutSignal && typeof AbortSignal.any === "function") {
+          return AbortSignal.any([signal, timeoutSignal]);
+        }
+        return signal || timeoutSignal || undefined;
+      })(),
     });
   } catch (error) {
+    if (signal?.aborted) {
+      throw new ModelProviderError("Execution aborted after heartbeat failure", {
+        code: "EXECUTION_ABORTED", category: "execution", outcome: "definite_failure",
+        retryable: false, workerId: worker.id,
+      });
+    }
     const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
     throw new ModelProviderError(timedOut ? "Model call timed out" : "Model call network outcome unknown", {
       code: timedOut ? "MODEL_TIMEOUT_UNKNOWN" : "MODEL_NETWORK_UNKNOWN",
@@ -276,7 +289,7 @@ function unavailableNote(ids) {
 // Provider/config failures become a committed user-visible result instead of
 // a stuck claimed task: execution already started, and ambiguous paid calls
 // must not be auto-retried by webhook/alarm machinery.
-export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null, deadlineAt = null, nowFn = Date.now } = {}) {
+export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null, deadlineAt = null, nowFn = Date.now, signal = null } = {}) {
   const taskText = typeof payload?.normalizedText === "string" ? payload.normalizedText.trim() : "";
   const requestedIds = Array.isArray(payload?.participants) ? payload.participants : null;
   const unavailableIds = (requestedIds || []).filter((id) => !WORKER_IDS.includes(id));
@@ -309,6 +322,11 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
   const failures = [];
 
   for (const worker of workers) {
+    if (signal?.aborted) {
+      failures.push({ workerId: worker.id, code: "EXECUTION_ABORTED", outcome: "definite_failure" });
+      sections.push(`${worker.displayName}: пропущен, аренда исполнения потеряна; платный вызов не запускаю.`);
+      continue;
+    }
     // Deadline budget: never start a call that cannot finish and commit
     // before the immutable execution deadline. Remaining workers are
     // skipped with a visible note; partial results already paid for are
@@ -350,7 +368,7 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
       const result = await callChatModel(worker, [
         { role: "system", content: systemPrompt(worker, participantsLabel) },
         { role: "user", content: userParts.join("\n\n") },
-      ], { env, fetchImpl, timeoutMs: callTimeoutMs });
+      ], { env, fetchImpl, timeoutMs: callTimeoutMs, signal });
       previous.push({ label: worker.displayName, text: result.text });
       sections.push(workers.length > 1 || notes.length ? `${worker.displayName}:\n${result.text}` : result.text);
     } catch (error) {

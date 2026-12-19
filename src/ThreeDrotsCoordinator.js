@@ -1657,7 +1657,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
             }
             return prepared;
           },
-          execute: async (taskPayload, prepared) => {
+          execute: async (taskPayload, prepared, signal) => {
             if (taskPayload.modelRoute === "routing_error") return taskPayload.normalizedText;
             if (taskPayload.operation === "telegram_start" || taskPayload.modelRoute === "system" ||
                 taskPayload.modelRoute === "placeholder" || !taskPayload.normalizedText) {
@@ -1671,6 +1671,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
               env: this.env, payload: taskPayload, journalContextText,
               deadlineAt: prepared?.executionDeadline ?? row.executionDeadline ?? null,
               reserveQuota: async ({ provider, limit }) => this.reserveModelQuotaTransition({ provider, limit }),
+              signal,
             });
             return result.reply;
           },
