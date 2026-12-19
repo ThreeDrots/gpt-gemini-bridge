@@ -10,7 +10,7 @@ export function signatureOverlayPlan(botUsername = "PhotoDrotsBot") {
   return {
     version: 2,
     band: { position: "bottom_safe_zone", opacity: 0.59, text: `С любовью ❤️ @${botUsername}` },
-    anchor: { position: "center_complex_area", opacity: 0.22, widthRatio: 0.54, text: "&Dr" },
+    anchor: null,
     cropResistance: "band inside safe zone; quick crop visibly damages frame",
     raster: "photon_wasm",
   };
@@ -34,15 +34,6 @@ export function compositeSignature(inputBytes, botUsername = "PhotoDrotsBot") {
   const bandW = Math.round(width * 0.92);
   const bandH = Math.round(bandW * 220 / 1728);
   const band = resize(bandSrc, bandW, bandH, SamplingFilter.Lanczos3);
-  const anchorSrc = PhotonImage.new_from_byteslice(b64ToBytes(ANCHOR_PNG_B64));
-  const anchorW = Math.round(width * 0.54);
-  const anchorH = Math.round(anchorW * 260 / 700);
-  const anchor = resize(anchorSrc, anchorW, anchorH, SamplingFilter.Lanczos3);
-  const anchorX = BigInt(Math.round((width - anchorW) / 2));
-  const anchorY = BigInt(Math.round(height * 0.42));
-  // Anchor PNG: gold &Dr at ~22% opacity with thin dark outline, readable on
-  // both light and dark areas, still elegant over the photo.
-  watermark(img, anchor, anchorX, anchorY);
   watermark(img, band, BigInt(Math.round((width - bandW) / 2)), BigInt(Math.max(0, height - bandH - Math.round(height * 0.035))));
   const bytes = img.get_bytes_jpeg(90);
   if (!bytes?.length) throw new Error("SIGNATURE_ENCODE_FAILED");
