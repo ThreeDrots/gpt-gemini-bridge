@@ -101,7 +101,7 @@ nav button{background:none;color:var(--muted);font-weight:600;padding:8px 2px;fo
 <p><button id="deleteAccount" class="ghost" style="width:100%;color:#e8a598">Удалить аккаунт и все фото</button></p>
 </section>
 
-<nav><button data-tab="home" class="on">Главная</button><button data-tab="gallery">Галерея</button><button data-tab="assistant">Помощник</button><button data-tab="profile">Профиль</button></nav>
+<nav><button data-tab="home" class="on">Главная</button><button data-tab="gallery">Галерея</button><button data-tab="assistant">Помощник</button><button data-tab="profile">Профиль</button></nav><div id="resultOverlay" style="display:none;position:fixed;inset:0;background:rgba(10,8,16,.97);z-index:50;padding:70px 16px 20px;overflow:auto"><button id="resultClose" class="ghost" style="position:absolute;top:54px;right:16px;width:44px;height:44px;border-radius:50%;font-size:20px">✕</button><h3 style="font-family:Georgia,serif;font-size:28px;margin:0 0 12px">Твоё фото готово ❤️</h3><img id="resultImg" style="width:100%;border-radius:18px;display:block"><p><button id="resultDownload" style="width:100%">Скачать в чат с ботом</button></p><p><button id="resultGallery" class="ghost" style="width:100%">Открыть галерею</button></p></div>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){tg.ready();tg.expand();}
 const initData=tg?tg.initData:"";
@@ -128,8 +128,8 @@ $("generate").onclick=async()=>{const prompt=selectedRecipe?selectedRecipe.promp
 $("generate").disabled=true;$("genStatus").textContent="Создаю твоё фото…";
 try{const created=await api("/generations",{method:"POST",headers:{"Idempotency-Key":crypto.randomUUID()},body:JSON.stringify({prompt,recipeId:selectedRecipe?selectedRecipe.id:null,resource:$("resource").value,imageDataUrl:photoDataUrl})});
 let job=created.job;const phrases=["Создаю твоё фото…","Подбираю освещение и детали…","Почти готово, осталось немного…"];let i=0;
-while(job.status==="queued"||job.status==="running"){$("genStatus").textContent=phrases[Math.min(i++,phrases.length-1)];await new Promise(r=>setTimeout(r,3000));const polled=await api("/generations/"+job.id);job=polled.job;if(polled.balances)renderBalances(polled.balances);}
-if(job.status==="ready"){$("genStatus").textContent="Готово! Фото в галерее.";await refresh();}
+while(job.status==="queued"||job.status==="running"){$("genStatus").textContent=phrases[Math.min(i++,phrases.length-1)];await new Promise(r=>setTimeout(r,3000));const polled=await api("/generations/"+job.id);job=polled.job;if(polled.assets)window._lastAssets=polled.assets;if(polled.balances)renderBalances(polled.balances);}
+if(job.status==="ready"){$("genStatus").textContent="Готово! Фото в галерее.";await refresh();const ra=(window._lastAssets||[])[0];if(ra){try{const rr=await fetch("/public/api/photo/"+ra.id,{headers:{"X-Telegram-Init-Data":initData}});$("resultImg").src=URL.createObjectURL(await rr.blob());$("resultOverlay").style.display="block";$("resultClose").onclick=()=>$("resultOverlay").style.display="none";$("resultGallery").onclick=()=>{$("resultOverlay").style.display="none";document.querySelector("[data-tab=gallery]").click();};$("resultDownload").onclick=async()=>{await api("/assets/"+ra.id+"/send",{method:"POST",body:"{}"});$("resultDownload").textContent="✓ Фото в чате с ботом";};}catch(e){}}}
 else if(job.status==="unknown"){$("genStatus").textContent="Результат уточняется, генерация не потерялась и не спишется дважды.";}
 else{$("genStatus").textContent="Не получилось, ресурс возвращён. Попробуй другой образ.";await refresh();}
 }catch(e){$("genStatus").textContent="Помощник сейчас перегружен, сообщение не списалось. Попробуй ещё раз через минуту. ("+e.message;}finally{$("generate").disabled=false;}};
