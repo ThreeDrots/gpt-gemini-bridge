@@ -41,10 +41,10 @@ textarea,input{width:100%;background:#1c1c1c;color:var(--text);border:1px solid 
 nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92);display:flex;justify-content:space-around;padding:12px;border:1px solid #2c2c2c;border-radius:24px}
 nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;font-size:14px;flex:1}nav button.on{color:var(--gold)}
 </style></head><body>
-<div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;bottom:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
+<div id="homehead"><div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;bottom:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
 <div class="sub">Загрузи фото или опиши образ — получи фото. Все фото в HD-качестве. Бесплатное — с аккуратной подписью &Dr, платное — сразу чистое.</div>
 <div class="counters" id="counters"><span class="chip">Загрузка…</span></div>
-<div id="status" class="muted"></div>
+<div id="status" class="muted"></div></div>
 
 <section id="tab-home"><div class="row" style="overflow:visible"><button class="ghost" style="flex:1" onclick="document.getElementById('photo').scrollIntoView({behavior:'smooth'})">⬆ Загрузить фото</button><button class="ghost" style="flex:1" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Описать образ</button></div>
 <h3 style="font-family:Georgia,serif;font-size:24px">Популярные образы</h3><div class="row" id="recipes"></div>
