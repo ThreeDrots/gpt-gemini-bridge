@@ -9,6 +9,7 @@ vi.mock("../coordinator/client.js", () => ({
   startExecution: vi.fn(),
   commitResult: vi.fn(),
   claimDelivery: vi.fn(),
+  recordDeliveryChunk: vi.fn(),
   markDelivered: vi.fn(),
   markDeliveryFailed: vi.fn(),
   getStatus: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock("../coordinator/client.js", () => ({
   reserveModelQuota: vi.fn(),
 }));
 
-import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, claimDelivery, markDelivered, markDeliveryFailed, getStatus, getJournalContext } from "../coordinator/client.js";
+import { acceptTask, claimExecution, recoverClaim, heartbeat, startExecution, commitResult, claimDelivery, recordDeliveryChunk, markDelivered, markDeliveryFailed, getStatus, getJournalContext } from "../coordinator/client.js";
 
 describe("Telegram Worker V2 (with Coordinator)", () => {
   const env = { TELEGRAM_WEBHOOK_SECRET: "test_secret", TELEGRAM_BOT_TOKEN: "test_token", TELEGRAM_ALLOWED_USER_IDS: "123", QWEN_API_KEY: "test-qwen-key" };

@@ -91,6 +91,10 @@ function validateData(endpoint, data, status) {
     if (!isNonEmptyString(data.chatId)) throw invalidResponse(status, "data.chatId");
     if (!Number.isInteger(data.attemptCount) || data.attemptCount < 0) throw invalidResponse(status, "data.attemptCount");
     if (!Number.isInteger(data.deliveryEpoch) || data.deliveryEpoch < 0) throw invalidResponse(status, "data.deliveryEpoch");
+    if (!Number.isInteger(data.nextChunkIndex) || data.nextChunkIndex < 0) throw invalidResponse(status, "data.nextChunkIndex");
+    if (!(data.chunkCount === null || isPositiveInteger(data.chunkCount))) throw invalidResponse(status, "data.chunkCount");
+    if ((data.chunkCount === null && data.nextChunkIndex !== 0) ||
+        (data.chunkCount !== null && data.nextChunkIndex > data.chunkCount)) throw invalidResponse(status, "data.chunkProgress");
     if (data.claimed) {
       if (data.status !== "sending") throw invalidResponse(status, "data.status");
       if (!isNonEmptyString(data.text)) throw invalidResponse(status, "data.text");
@@ -98,6 +102,12 @@ function validateData(endpoint, data, status) {
       if (!isPositiveInteger(data.claimExpiresAt)) throw invalidResponse(status, "data.claimExpiresAt");
       if (typeof data.previousOutcomeUnknown !== "boolean") throw invalidResponse(status, "data.previousOutcomeUnknown");
     }
+  } else if (endpoint === "recordDeliveryChunk") {
+    if (!isNonEmptyString(data.deliveryId)) throw invalidResponse(status, "data.deliveryId");
+    if (!isNonEmptyString(data.taskId)) throw invalidResponse(status, "data.taskId");
+    if (!isPositiveInteger(data.nextChunkIndex)) throw invalidResponse(status, "data.nextChunkIndex");
+    if (!isPositiveInteger(data.chunkCount) || data.nextChunkIndex > data.chunkCount) throw invalidResponse(status, "data.chunkCount");
+    if (!(data.telegramMessageId === null || isPositiveInteger(data.telegramMessageId))) throw invalidResponse(status, "data.telegramMessageId");
   } else if (endpoint === "markDelivered") {
     if (data.status !== "delivered") throw invalidResponse(status, "data.status");
     if (!isNonEmptyString(data.deliveryId)) throw invalidResponse(status, "data.deliveryId");
@@ -297,4 +307,12 @@ export async function getJournalContext(env, { chatId }, options) {
 
 export async function reserveModelQuota(env, payload, options) {
   return coordinatorRequest(env, "reserveModelQuota", { payload, options });
+}
+
+export async function recordModelProviderOutcome(env, payload, options) {
+  return coordinatorRequest(env, "recordModelProviderOutcome", { payload, options });
+}
+
+export async function recordDeliveryChunk(env, payload, options) {
+  return coordinatorRequest(env, "recordDeliveryChunk", { payload, options });
 }

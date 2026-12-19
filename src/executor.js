@@ -33,13 +33,13 @@ export async function prepareExecution(prepare) {
   return prepare();
 }
 
-export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null, deadlineAt = null, signal = null } = {}) {
+export async function executeTask(payload, { env = {}, journalContextText = "", fetchImpl, reserveQuota = null, recordProviderOutcome = null, deadlineAt = null, signal = null } = {}) {
   if (payload.modelRoute === "routing_error") return payload.normalizedText;
   if (payload.operation === "telegram_start" || payload.modelRoute === "system" ||
       payload.modelRoute === "placeholder" || !payload.normalizedText) {
     return placeholderReply(payload);
   }
-  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota, deadlineAt, signal });
+  const result = await runWorkers({ env, payload, journalContextText, fetchImpl, reserveQuota, recordProviderOutcome, deadlineAt, signal });
   return result.reply;
 }
 

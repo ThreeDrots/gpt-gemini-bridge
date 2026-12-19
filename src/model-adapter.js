@@ -121,6 +121,19 @@ function retryAfterMsFrom(response, data) {
   return null;
 }
 
+function safeProviderErrorField(value) {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const normalized = String(value).replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 80);
+  return normalized || null;
+}
+function logProviderHttpError(worker, status, data, retryAfterMs) {
+  console.warn("model_provider_http_error", {
+    workerId: worker.id, status,
+    providerErrorCode: safeProviderErrorField(data?.error?.code),
+    providerErrorType: safeProviderErrorField(data?.error?.type),
+    retryAfterMs,
+  });
+}
 export async function callChatModel(worker, messages, {
   env = {},
   fetchImpl = globalThis.fetch,
@@ -214,6 +227,7 @@ export async function callChatModel(worker, messages, {
   if (!response.ok) {
     const status = response.status || 0;
     const retryAfterMs = retryAfterMsFrom(response, data);
+    logProviderHttpError(worker, status, data, retryAfterMs);
     if (status === 429) {
       throw new ModelProviderError("Model provider rate limited the call", {
         code: "MODEL_RATE_LIMITED", category: "rate_limit", outcome: "definite_failure",
@@ -289,7 +303,7 @@ function unavailableNote(ids) {
 // Provider/config failures become a committed user-visible result instead of
 // a stuck claimed task: execution already started, and ambiguous paid calls
 // must not be auto-retried by webhook/alarm machinery.
-export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null, deadlineAt = null, nowFn = Date.now, signal = null } = {}) {
+export async function runWorkers({ env = {}, payload, journalContextText = "", fetchImpl = globalThis.fetch, reserveQuota = null, recordProviderOutcome = null, deadlineAt = null, nowFn = Date.now, signal = null } = {}) {
   const taskText = typeof payload?.normalizedText === "string" ? payload.normalizedText.trim() : "";
   const requestedIds = Array.isArray(payload?.participants) ? payload.participants : null;
   const unavailableIds = (requestedIds || []).filter((id) => !WORKER_IDS.includes(id));
@@ -347,6 +361,7 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
       userParts.push(`Ответы предыдущих участников:\n${previous.map((item) => `${item.label}:\n${boundText(item.text, PREVIOUS_OUTPUT_MAX_CHARS)}`).join("\n\n")}`);
     }
     userParts.push(`Задача:\n${taskText}`);
+    let geminiQuotaReservation = null;
     if (worker.id === "gemini") {
       const limit = resolveGeminiDailyLimit(env);
       let quota = null;
@@ -356,22 +371,35 @@ export async function runWorkers({ env = {}, payload, journalContextText = "", f
         quota = null;
       }
       if (!quota?.allowed) {
-        failures.push({ workerId: worker.id, code: "GEMINI_DAILY_LIMIT_EXHAUSTED", outcome: "definite_failure" });
-        sections.push(
-          `${worker.displayName}: пропущен, дневной лимит исчерпан (${quota?.used ?? limit}/${limit} на ${quota?.quotaDate || "сегодня"}). ` +
-          "Платный fallback не включаю; остальные участники продолжают.",
-        );
+        const circuitOpen = quota?.reason === "GEMINI_CIRCUIT_OPEN";
+        failures.push({ workerId: worker.id, code: circuitOpen ? "GEMINI_CIRCUIT_OPEN" : "GEMINI_DAILY_LIMIT_EXHAUSTED", outcome: "definite_failure" });
+        sections.push(circuitOpen
+          ? `${worker.displayName}: временно на паузе после трёх подряд неизвестных исходов HTTP 503; остальные участники продолжают.`
+          : `${worker.displayName}: пропущен, дневной лимит исчерпан (${quota?.used ?? limit}/${limit} на ${quota?.quotaDate || "сегодня"}). Платный fallback не включаю; остальные участники продолжают.`);
         continue;
       }
+      geminiQuotaReservation = quota;
     }
     try {
       const result = await callChatModel(worker, [
         { role: "system", content: systemPrompt(worker, participantsLabel) },
         { role: "user", content: userParts.join("\n\n") },
       ], { env, fetchImpl, timeoutMs: callTimeoutMs, signal });
+      if (worker.id === "gemini" && recordProviderOutcome) {
+        try { await recordProviderOutcome({ provider: "gemini", status: 200, outcome: "success", quotaDate: geminiQuotaReservation?.quotaDate || null }); } catch { /* breaker telemetry must not fail the task */ }
+      }
       previous.push({ label: worker.displayName, text: result.text });
       sections.push(workers.length > 1 || notes.length ? `${worker.displayName}:\n${result.text}` : result.text);
     } catch (error) {
+      if (worker.id === "gemini" && recordProviderOutcome) {
+        try {
+          await recordProviderOutcome({
+            provider: "gemini", status: Number.isInteger(error?.status) ? error.status : 0,
+            outcome: error?.outcome === "unknown" ? "unknown" : "definite_failure",
+            quotaDate: geminiQuotaReservation?.quotaDate || null,
+          });
+        } catch { /* breaker telemetry must not fail the task */ }
+      }
       const code = error?.code || "MODEL_PROVIDER_UNKNOWN";
       failures.push({ workerId: worker.id, code, outcome: error?.outcome || "unknown" });
       const unknownNote = code === "MODEL_MAX_TOKENS_NO_TEXT"

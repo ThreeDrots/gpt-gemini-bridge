@@ -24,9 +24,8 @@ const PERMANENT_STATUSES = new Set([400, 401, 403, 404]);
 export const TELEGRAM_MESSAGE_MAX_CHARS = 4096;
 
 // Split a long committed reply into Telegram-sized chunks, preferring
-// paragraph/line/word boundaries. Chunks are sent sequentially by
-// sendTelegramMessage; if a later chunk fails, outbox retry resends the
-// whole reply and earlier chunks may duplicate (documented at-least-once).
+// paragraph/line/word boundaries. Outbox progress checkpoints the next
+// unsent chunk after each successful Telegram response.
 export function splitTelegramText(text, limit = TELEGRAM_MESSAGE_MAX_CHARS) {
   const value = typeof text === "string" ? text : "";
   const cap = Number.isInteger(limit) && limit > 0 ? limit : TELEGRAM_MESSAGE_MAX_CHARS;
@@ -119,14 +118,37 @@ export async function sendTelegramMessage(env, chatId, messageText, options = {}
       outcome: "definite_failure", errorCode: "TELEGRAM_TEXT_EMPTY",
     });
   }
+  const startChunkIndex = options.startChunkIndex ?? 0;
+  const expectedChunkCount = options.expectedChunkCount ?? null;
+  const previousMessageId = options.previousMessageId ?? null;
+  if (!Number.isInteger(startChunkIndex) || startChunkIndex < 0 || startChunkIndex > chunks.length ||
+      (expectedChunkCount !== null && expectedChunkCount !== chunks.length)) {
+    throw new TelegramSendError("Telegram delivery chunk plan is inconsistent", {
+      outcome: "permanent_failure", errorCode: "TELEGRAM_CHUNK_PLAN_CHANGED",
+    });
+  }
   const messageIds = [];
-  for (const chunk of chunks) {
-    const sent = await sendTelegramChunk(env, chatId, chunk, options);
+  for (let index = startChunkIndex; index < chunks.length; index++) {
+    const sent = await sendTelegramChunk(env, chatId, chunks[index], options);
     messageIds.push(sent.messageId);
+    if (typeof options.onChunkSent === "function") {
+      await options.onChunkSent({
+        nextChunkIndex: index + 1,
+        chunkCount: chunks.length,
+        messageId: sent.messageId,
+      });
+    }
+  }
+  const messageId = messageIds.length ? messageIds[messageIds.length - 1] : previousMessageId;
+  if (messageId === null && startChunkIndex === chunks.length) {
+    throw new TelegramSendError("Telegram delivery progress has no final message id", {
+      outcome: "permanent_failure", errorCode: "TELEGRAM_CHUNK_PROGRESS_INVALID",
+    });
   }
   return {
-    messageId: messageIds[messageIds.length - 1] ?? null,
+    messageId,
     messageIds,
     chunkCount: chunks.length,
+    nextChunkIndex: chunks.length,
   };
 }

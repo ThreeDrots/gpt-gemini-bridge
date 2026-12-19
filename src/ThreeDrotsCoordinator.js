@@ -32,6 +32,8 @@ const DELIVERY_LEASE_MS = 30000;
 const DELIVERY_BACKOFF_BASE_MS = 5000;
 const DELIVERY_BACKOFF_CAP_MS = 15 * 60 * 1000;
 const DELIVERY_RESULT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const GEMINI_CIRCUIT_THRESHOLD = 3;
+const GEMINI_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
 
 export function deliveryBackoffMs(attemptCount, retryAfterMs = null) {
   const exponent = Math.min(Math.max(attemptCount - 1, 0), 10);
@@ -277,12 +279,14 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (url.pathname === "/startExecution" && request.method === "POST") return await this.handleStartExecution(payload);
       if (url.pathname === "/commitResult" && request.method === "POST") return await this.handleCommitResult(payload);
       if (url.pathname === "/claimDelivery" && request.method === "POST") return await this.handleClaimDelivery(payload);
+      if (url.pathname === "/recordDeliveryChunk" && request.method === "POST") return await this.handleRecordDeliveryChunk(payload);
       if (url.pathname === "/markDelivered" && request.method === "POST") return await this.handleMarkDelivered(payload);
       if (url.pathname === "/markDeliveryFailed" && request.method === "POST") return await this.handleMarkDeliveryFailed(payload);
       if (url.pathname === "/retirePayload" && request.method === "POST") return await this.handleRetirePayload(payload);
       if ((url.pathname === "/reconcile" || url.pathname === "/reconcileTask") && request.method === "POST") return await this.handleReconcile(payload);
 
       if (url.pathname === "/reserveModelQuota" && request.method === "POST") return await this.handleReserveModelQuota(payload);
+      if (url.pathname === "/recordModelProviderOutcome" && request.method === "POST") return await this.handleRecordModelProviderOutcome(payload);
       if (url.pathname === "/getJournalContext" && request.method === "GET") {
         return this.handleGetJournalContext(url.searchParams);
       }
@@ -1139,6 +1143,29 @@ export class ThreeDrotsCoordinator extends DurableObject {
       timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
     }).format(new Date(now));
     return this.ctx.storage.transactionSync(() => {
+      if (provider === "gemini") {
+        const circuit = this.ctx.storage.sql.exec(
+          `SELECT consecutive503, openUntil FROM model_provider_circuit WHERE provider=?`, provider,
+        ).toArray()[0];
+        if (circuit?.openUntil > now) {
+          const row = this.ctx.storage.sql.exec(
+            `SELECT usedCount FROM model_quota_usage WHERE provider=? AND quotaDate=?`, provider, quotaDate,
+          ).toArray()[0];
+          return {
+            allowed: false,
+            reason: "GEMINI_CIRCUIT_OPEN",
+            circuitOpenUntil: circuit.openUntil,
+            consecutive503: circuit.consecutive503,
+            provider, quotaDate, used: row?.usedCount || 0, limit,
+            remaining: Math.max(0, limit - (row?.usedCount || 0)),
+          };
+        }
+        if (circuit?.openUntil && circuit.openUntil <= now) {
+          this.ctx.storage.sql.exec(
+            `UPDATE model_provider_circuit SET consecutive503=0, openUntil=0, updatedAt=? WHERE provider=?`, now, provider,
+          );
+        }
+      }
       if (limit === 0) {
         const row = this.ctx.storage.sql.exec(
           `SELECT usedCount FROM model_quota_usage WHERE provider=? AND quotaDate=?`, provider, quotaDate,
@@ -1172,6 +1199,50 @@ export class ThreeDrotsCoordinator extends DurableObject {
       return apiError("VALIDATION_FAILED", 400);
     }
     const data = this.reserveModelQuotaTransition({ provider, limit });
+    return new Response(JSON.stringify({ ok: true, data }), { headers: { "Content-Type": "application/json" } });
+  }
+
+  recordModelProviderOutcomeTransition({ provider, status = 0, outcome = "unknown", quotaDate = null, now = Date.now() }) {
+    if (provider !== "gemini") return { recorded: false, provider };
+    return this.ctx.storage.transactionSync(() => {
+      const isUnknown503 = status === 503 && outcome === "unknown";
+      const current = this.ctx.storage.sql.exec(
+        `SELECT consecutive503 FROM model_provider_circuit WHERE provider=?`, provider,
+      ).toArray()[0];
+      const consecutive503 = isUnknown503 ? (current?.consecutive503 || 0) + 1 : 0;
+      const openUntil = consecutive503 >= GEMINI_CIRCUIT_THRESHOLD
+        ? now + GEMINI_CIRCUIT_COOLDOWN_MS
+        : 0;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO model_provider_circuit (provider, consecutive503, openUntil, updatedAt)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(provider) DO UPDATE SET consecutive503=excluded.consecutive503,
+           openUntil=excluded.openUntil, updatedAt=excluded.updatedAt`,
+        provider, consecutive503, openUntil, now,
+      );
+      let quotaRefunded = false;
+      if (isUnknown503 && typeof quotaDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(quotaDate)) {
+        const refunded = this.ctx.storage.sql.exec(
+          `UPDATE model_quota_usage SET usedCount=usedCount-1, updatedAt=?
+           WHERE provider=? AND quotaDate=? AND usedCount>0 RETURNING usedCount`,
+          now, provider, quotaDate,
+        ).toArray();
+        quotaRefunded = refunded.length === 1;
+      }
+      return { recorded: true, provider, consecutive503, circuitOpen: openUntil > now, circuitOpenUntil: openUntil || null, quotaRefunded };
+    });
+  }
+
+  async handleRecordModelProviderOutcome(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { provider, status, outcome, quotaDate } = payload;
+    if (provider !== "gemini" || !Number.isInteger(status) || status < 0 || status > 599 ||
+        !["unknown", "definite_failure", "success"].includes(outcome) ||
+        (quotaDate !== null && quotaDate !== undefined && (typeof quotaDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(quotaDate)))) {
+      return apiError("VALIDATION_FAILED", 400);
+    }
+    const data = this.recordModelProviderOutcomeTransition({ provider, status, outcome, quotaDate: quotaDate ?? null });
     return new Response(JSON.stringify({ ok: true, data }), { headers: { "Content-Type": "application/json" } });
   }
 
@@ -1209,7 +1280,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
     const row = this.ctx.storage.sql.exec(
       `SELECT deliveryId, taskId, status, attemptCount, deliveryEpoch, claimedBy,
               claimExpiresAt, nextAttemptAt, lastAttemptStartedAt, lastErrorCode,
-              telegramMessageId, createdAt, updatedAt, deliveredAt
+              telegramMessageId, nextChunkIndex, chunkCount, createdAt, updatedAt, deliveredAt
        FROM delivery_outbox WHERE scope=? AND operation=? AND key=?`,
       scope, operation, key,
     ).toArray()[0];
@@ -1249,6 +1320,8 @@ export class ThreeDrotsCoordinator extends DurableObject {
         deliveryId: row.deliveryId, taskId: row.taskId, chatId: row.chatId,
         attemptCount: row.attemptCount, deliveryEpoch: row.deliveryEpoch,
         telegramMessageId: row.telegramMessageId ?? null,
+        nextChunkIndex: row.nextChunkIndex ?? 0,
+        chunkCount: row.chunkCount ?? null,
         deliveredAt: row.deliveredAt ?? null,
       };
       if (row.status === "delivered") {
@@ -1291,6 +1364,63 @@ export class ThreeDrotsCoordinator extends DurableObject {
         },
       };
     });
+  }
+
+  recordDeliveryChunkTransition({ scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, nextChunkIndex, chunkCount, telegramMessageId = null, now = Date.now() }) {
+    return this.ctx.storage.transactionSync(() => {
+      const row = this.ctx.storage.sql.exec(
+        `SELECT * FROM delivery_outbox WHERE scope=? AND operation=? AND key=?`, scope, operation, key,
+      ).toArray()[0];
+      if (!row || row.deliveryId !== deliveryId) return { error: "DELIVERY_NOT_FOUND", status: 404 };
+      if (row.status !== "sending") return { error: "DELIVERY_NOT_SENDING", status: 409 };
+      if (row.deliveryEpoch !== deliveryEpoch || row.claimToken !== claimToken || row.claimedBy !== workerId) {
+        return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      }
+      if (row.chunkCount !== null && row.chunkCount !== chunkCount) {
+        return { error: "DELIVERY_CHUNK_COUNT_CONFLICT", status: 409 };
+      }
+      if (nextChunkIndex === row.nextChunkIndex && row.telegramMessageId === telegramMessageId) {
+        return { ok: true, cached: true, data: { deliveryId, taskId: row.taskId, nextChunkIndex, chunkCount, telegramMessageId } };
+      }
+      if (nextChunkIndex !== row.nextChunkIndex + 1 || nextChunkIndex > chunkCount) {
+        return { error: "DELIVERY_CHUNK_SEQUENCE_CONFLICT", status: 409 };
+      }
+      const updated = this.ctx.storage.sql.exec(
+        `UPDATE delivery_outbox SET nextChunkIndex=?, chunkCount=?, telegramMessageId=?, updatedAt=?
+         WHERE deliveryId=? AND status='sending' AND deliveryEpoch=? AND claimToken=? AND claimedBy=?
+           AND nextChunkIndex=? RETURNING deliveryId`,
+        nextChunkIndex, chunkCount, telegramMessageId, now, deliveryId,
+        deliveryEpoch, claimToken, workerId, row.nextChunkIndex,
+      ).toArray();
+      if (updated.length !== 1) return { error: "DELIVERY_FENCING_CONFLICT", status: 403 };
+      return { ok: true, data: { deliveryId, taskId: row.taskId, nextChunkIndex, chunkCount, telegramMessageId } };
+    });
+  }
+
+  async handleRecordDeliveryChunk(payload) {
+    const vp = validatePayload(payload);
+    if (vp) return apiError("INVALID_PAYLOAD", 400);
+    const { scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch, nextChunkIndex, chunkCount, telegramMessageId } = payload;
+    const v = validateField(scope, "scope") || validateField(operation, "operation") ||
+      validateField(key, "key") || validateField(deliveryId, "deliveryId") ||
+      validateField(workerId, "workerId") || validateField(claimToken, "claimToken") ||
+      validateField(deliveryEpoch, "deliveryEpoch", "integer") ||
+      validateField(nextChunkIndex, "nextChunkIndex", "integer") ||
+      validateField(chunkCount, "chunkCount", "integer") ||
+      (telegramMessageId === undefined || telegramMessageId === null ? null : validateField(telegramMessageId, "telegramMessageId", "integer")) ||
+      (nextChunkIndex > chunkCount ? "nextChunkIndex exceeds chunkCount" : null);
+    if (v) return new Response(JSON.stringify({ ok: false, error: { code: "VALIDATION_FAILED", message: v } }), { status: 400 });
+    let result;
+    try {
+      result = this.recordDeliveryChunkTransition({
+        scope, operation, key, deliveryId, workerId, claimToken, deliveryEpoch,
+        nextChunkIndex, chunkCount, telegramMessageId: telegramMessageId ?? null,
+      });
+    } catch (err) {
+      return this.handleError(err, { scope, operation, key });
+    }
+    if (result.error) return apiError(result.error, result.status);
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
   }
 
   async handleClaimDelivery(payload) {
@@ -1671,6 +1801,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
               env: this.env, payload: taskPayload, journalContextText,
               deadlineAt: prepared?.executionDeadline ?? row.executionDeadline ?? null,
               reserveQuota: async ({ provider, limit }) => this.reserveModelQuotaTransition({ provider, limit }),
+              recordProviderOutcome: async (outcome) => this.recordModelProviderOutcomeTransition(outcome),
               signal,
             });
             return result.reply;
@@ -1742,7 +1873,26 @@ export class ThreeDrotsCoordinator extends DurableObject {
       if (claimed.error || !claimed.data?.claimed) continue;
       const delivery = claimed.data;
       try {
-        const sent = await sendTelegramMessage(this.env, delivery.chatId, delivery.text);
+        const sent = await sendTelegramMessage(this.env, delivery.chatId, delivery.text, {
+          startChunkIndex: delivery.nextChunkIndex ?? 0,
+          expectedChunkCount: delivery.chunkCount ?? null,
+          previousMessageId: delivery.telegramMessageId ?? null,
+          onChunkSent: async ({ nextChunkIndex, chunkCount, messageId }) => {
+            const result = this.recordDeliveryChunkTransition({
+              scope: row.scope, operation: row.operation, key: row.key,
+              deliveryId: delivery.deliveryId, workerId: ALARM_DELIVERY_ID,
+              claimToken: delivery.claimToken, deliveryEpoch: delivery.deliveryEpoch,
+              nextChunkIndex, chunkCount, telegramMessageId: messageId,
+            });
+            if (result.error) {
+              const error = new Error(result.error);
+              error.code = result.error;
+              error.outcome = "unknown";
+              throw error;
+            }
+            return result;
+          },
+        });
         const marked = this.markDeliveredTransition({
           scope: row.scope, operation: row.operation, key: row.key,
           deliveryId: delivery.deliveryId, workerId: ALARM_DELIVERY_ID,

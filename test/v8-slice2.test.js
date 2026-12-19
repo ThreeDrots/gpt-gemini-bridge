@@ -7,6 +7,7 @@ import { resolveHeartbeatIntervalMs, MAX_HEARTBEAT_INTERVAL_MS } from "../src/ex
 import { sendTelegramMessage } from "../src/telegram.js";
 import {
   claimDelivery,
+  recordDeliveryChunk,
   markDelivered,
   markDeliveryFailed,
   getDeliveryState,
@@ -163,6 +164,42 @@ describe("Three Drots V8 slice 2 outbox", () => {
     });
     const second = (await claim(stub, payload)).body.data;
     expect(second).toMatchObject({ claimed: true, attemptCount: 2, deliveryEpoch: 2, previousOutcomeUnknown: false });
+  });
+
+  it("persists sent chunk progress and retry resumes without replaying earlier chunks", async () => {
+    const { stub, payload } = await resultReady("chunk-progress", 8215);
+    const first = (await claim(stub, payload)).body.data;
+    expect(first).toMatchObject({ nextChunkIndex: 0, chunkCount: null, telegramMessageId: null });
+    const foreign = await post(stub, "recordDeliveryChunk", {
+      ...deliveryIdentity(payload, first), claimToken: "foreign", nextChunkIndex: 1, chunkCount: 3, telegramMessageId: 51,
+    });
+    expect(foreign.res.status).toBe(403);
+    const skipped = await post(stub, "recordDeliveryChunk", {
+      ...deliveryIdentity(payload, first), nextChunkIndex: 2, chunkCount: 3, telegramMessageId: 52,
+    });
+    expect(skipped.res.status).toBe(409);
+    const checkpoint = await post(stub, "recordDeliveryChunk", {
+      ...deliveryIdentity(payload, first), nextChunkIndex: 1, chunkCount: 3, telegramMessageId: 51,
+    });
+    expect(checkpoint.res.status).toBe(200);
+    expect(checkpoint.body.data).toMatchObject({ nextChunkIndex: 1, chunkCount: 3, telegramMessageId: 51 });
+    const failed = await post(stub, "markDeliveryFailed", {
+      ...deliveryIdentity(payload, first), outcome: "unknown", errorCode: "TELEGRAM_HTTP_503_UNKNOWN",
+    });
+    expect(failed.body.data.status).toBe("delivery_unknown");
+    await runInDurableObject(stub, (_i, state) => {
+      state.storage.sql.exec(`UPDATE delivery_outbox SET nextAttemptAt=? WHERE taskId=?`, Date.now() - 1, payload.taskId);
+    });
+    const second = (await claim(stub, payload)).body.data;
+    expect(second).toMatchObject({ claimed: true, nextChunkIndex: 1, chunkCount: 3, telegramMessageId: 51 });
+    const nextCheckpoint = await post(stub, "recordDeliveryChunk", {
+      ...deliveryIdentity(payload, second), nextChunkIndex: 2, chunkCount: 3, telegramMessageId: 52,
+    });
+    expect(nextCheckpoint.res.status).toBe(200);
+    await runInDurableObject(stub, (_i, state) => {
+      const row = state.storage.sql.exec(`SELECT nextChunkIndex, chunkCount, telegramMessageId FROM delivery_outbox WHERE taskId=?`, payload.taskId).one();
+      expect(row).toEqual({ nextChunkIndex: 2, chunkCount: 3, telegramMessageId: 52 });
+    });
   });
 
   it("unknown failure becomes delivery_unknown with backoff and honest previousOutcomeUnknown", async () => {
@@ -401,7 +438,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       expect(before.tombstones.map((r) => r.sourceStatus)).toEqual(["unknown", "completed", "failed"]);
 
       runMigrations(sql, MIGRATIONS, now + 1000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(12);
       // All pre-existing values survive the table rebuilds byte for byte.
       expect(snapshot()).toEqual(before);
       // Legacy completed is not backfilled into invented deliveries.
@@ -421,7 +458,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       // Rerunning the full migration set changes nothing.
       runMigrations(sql, MIGRATIONS, now + 2000);
       runMigrations(sql, MIGRATIONS, now + 3000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(12);
       expect(snapshot()).toEqual(before);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM migration_audit WHERE migrationVersion=9`).one().n).toBe(1);
@@ -465,7 +502,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
     const envT = { TELEGRAM_BOT_TOKEN: "test_token" };
     const respond = (status, body) => async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(200, { ok: true, result: { message_id: 5 } }) }))
-      .resolves.toEqual({ messageId: 5, messageIds: [5], chunkCount: 1 });
+      .resolves.toEqual({ messageId: 5, messageIds: [5], chunkCount: 1, nextChunkIndex: 1 });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(429, { ok: false, error_code: 429, parameters: { retry_after: 7 } }) }))
       .rejects.toMatchObject({ outcome: "definite_failure", errorCode: "TELEGRAM_HTTP_429", retryAfterMs: 7000 });
     await expect(sendTelegramMessage(envT, "1", "x", { fetchImpl: respond(403, { ok: false, error_code: 403 }) }))
@@ -478,6 +515,45 @@ describe("Three Drots V8 slice 2 outbox", () => {
       .rejects.toMatchObject({ outcome: "unknown", errorCode: "TELEGRAM_INVALID_JSON_UNKNOWN" });
   });
 
+  it("resumes Telegram delivery at the first uncheckpointed chunk", async () => {
+    const envT = { TELEGRAM_BOT_TOKEN: "test_token" };
+    const text = "x".repeat(9000);
+    let nextChunkIndex = 0;
+    let previousMessageId = null;
+    let firstAttemptSends = 0;
+    await expect(sendTelegramMessage(envT, "1", text, {
+      fetchImpl: async () => {
+        firstAttemptSends += 1;
+        if (firstAttemptSends === 3) {
+          return new Response(JSON.stringify({ ok: false, error_code: 503 }), { status: 503, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: firstAttemptSends } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+      onChunkSent: async (progress) => {
+        nextChunkIndex = progress.nextChunkIndex;
+        previousMessageId = progress.messageId;
+      },
+    })).rejects.toMatchObject({ outcome: "unknown" });
+    expect(firstAttemptSends).toBe(3);
+    expect(nextChunkIndex).toBe(2);
+    expect(previousMessageId).toBe(2);
+
+    let retrySends = 0;
+    const resumed = await sendTelegramMessage(envT, "1", text, {
+      startChunkIndex: nextChunkIndex,
+      expectedChunkCount: 3,
+      previousMessageId,
+      fetchImpl: async () => {
+        retrySends += 1;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 3 } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      },
+      onChunkSent: async (progress) => { nextChunkIndex = progress.nextChunkIndex; },
+    });
+    expect(retrySends).toBe(1);
+    expect(nextChunkIndex).toBe(3);
+    expect(resumed).toMatchObject({ messageId: 3, chunkCount: 3, nextChunkIndex: 3 });
+  });
+
   it("client validates delivery endpoint shapes", async () => {
     const envWith = (data) => ({
       INTERNAL_SECRET: "test-secret",
@@ -488,8 +564,11 @@ describe("Three Drots V8 slice 2 outbox", () => {
     });
     await expect(claimDelivery(envWith({
       status: "sending", claimed: true, deliveryId: "d1", taskId: "t1", chatId: "123",
-      attemptCount: 1, deliveryEpoch: 1, text: "hi", claimExpiresAt: 123, previousOutcomeUnknown: false,
+      attemptCount: 1, deliveryEpoch: 1, nextChunkIndex: 0, chunkCount: null,
+      text: "hi", claimExpiresAt: 123, previousOutcomeUnknown: false,
     }), {})).rejects.toMatchObject({ code: "INVALID_COORDINATOR_RESPONSE", details: "data.claimToken" });
+    await expect(recordDeliveryChunk(envWith({ deliveryId: "d1", taskId: "t1", nextChunkIndex: 1, chunkCount: 3, telegramMessageId: 51 }), {}))
+      .resolves.toMatchObject({ nextChunkIndex: 1, chunkCount: 3 });
     await expect(markDelivered(envWith({ status: "sending", deliveryId: "d1", deliveryEpoch: 1, deliveredAt: 1 }), {}))
       .rejects.toMatchObject({ details: "data.status" });
     await expect(markDeliveryFailed(envWith({ status: "delivery_unknown", deliveryId: "d1", deliveryEpoch: 1, nextAttemptAt: 123 }), {}))
@@ -599,26 +678,25 @@ describe("Three Drots V8 slice 2 webhook delivery", () => {
     expect(stuck.delivery.status).toBe("sending");
     expect(stuck.delivery.attemptCount).toBe(1);
 
-    // Lease expires with no mark: Alarm must retry, producing a duplicate
-    // visible message (at-least-once), then record delivered.
+    // Lease expires with no mark: chunk checkpoint was saved, so Alarm
+    // finalizes delivery without resending the checkpointed chunk.
     const stub = testEnv.THREE_DROTS_COORDINATOR.get(testEnv.THREE_DROTS_COORDINATOR.idFromName("main"));
     await runInDurableObject(stub, (_i, state) => {
       state.storage.sql.exec(`UPDATE delivery_outbox SET claimExpiresAt=? WHERE updateId=9212`, Date.now() - 1);
     });
     await runInDurableObject(stub, async (instance) => instance.alarm());
-    expect(telegramCalls).toHaveLength(2);
-    expect(telegramCalls[1]).toEqual(telegramCalls[0]);
+    expect(telegramCalls).toHaveLength(1);
     const delivered = await getDeliveryState(testEnv, { scope: "telegram:123456", operation: "telegram_message", key: "9212" });
     expect(delivered.taskStatus).toBe("delivered");
     expect(delivered.delivery.status).toBe("delivered");
     expect(delivered.delivery.attemptCount).toBe(2);
-    expect(delivered.delivery.telegramMessageId).toBe(2);
+    expect(delivered.delivery.telegramMessageId).toBe(1);
 
     // Delivered is final: a repeat webhook sends nothing more.
     const third = await worker.fetch(new Request("https://example.com/webhook", {
       method: "POST", headers, body: JSON.stringify(update),
     }), testEnv);
     expect(third.status).toBe(200);
-    expect(telegramCalls).toHaveLength(2);
+    expect(telegramCalls).toHaveLength(1);
   });
 });

@@ -6,10 +6,12 @@ import {
   startExecution,
   commitResult,
   claimDelivery,
+  recordDeliveryChunk,
   markDelivered,
   markDeliveryFailed,
   getJournalContext,
   reserveModelQuota,
+  recordModelProviderOutcome,
 } from "../coordinator/client.js";
 import { ThreeDrotsCoordinator } from "./ThreeDrotsCoordinator.js";
 import { executeTask, runPreparedExecution, DEFAULT_HEARTBEAT_INTERVAL_MS } from "./executor.js";
@@ -54,8 +56,8 @@ function canonicalJson(value) {
 // One outbox delivery attempt. Once result_ready is committed, delivery
 // failures do not fail the webhook: the outbox/alarm owns retry with
 // backoff, and Telegram webhook retries would only add duplicate pressure.
-// A lost claim/mark response leaves a 'sending' lease; expiry retries and
-// may duplicate (at-least-once), never loses the stored result.
+// A lost claim/mark response leaves a 'sending' lease; expiry retries from
+// the last persisted chunk checkpoint. Only the in-flight chunk may duplicate.
 async function deliverOnce(env, { scope, operation, key }) {
   let claim;
   try {
@@ -70,7 +72,14 @@ async function deliverOnce(env, { scope, operation, key }) {
     claimToken: claim.claimToken, deliveryEpoch: claim.deliveryEpoch,
   };
   try {
-    const sent = await sendTelegramMessage(env, claim.chatId, claim.text);
+    const sent = await sendTelegramMessage(env, claim.chatId, claim.text, {
+      startChunkIndex: claim.nextChunkIndex ?? 0,
+      expectedChunkCount: claim.chunkCount ?? null,
+      previousMessageId: claim.telegramMessageId ?? null,
+      onChunkSent: ({ nextChunkIndex, chunkCount, messageId }) => recordDeliveryChunk(env, {
+        ...identity, nextChunkIndex, chunkCount, telegramMessageId: messageId,
+      }),
+    });
     try {
       return await markDelivered(env, { ...identity, telegramMessageId: sent.messageId });
     } catch (error) {
@@ -240,6 +249,7 @@ async function processMessage(message, updateId, env) {
           env, journalContextText,
           deadlineAt: prepared?.executionDeadline ?? task.executionDeadline ?? null,
           reserveQuota: ({ provider, limit }) => reserveModelQuota(env, { provider, limit }),
+          recordProviderOutcome: (outcome) => recordModelProviderOutcome(env, outcome),
           signal,
         });
       },

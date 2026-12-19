@@ -326,7 +326,7 @@ export const MIGRATIONS = [
         createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, deliveredAt INTEGER,
         UNIQUE(scope, operation, key)
       );`);
-      sql.exec(`INSERT INTO delivery_outbox_v10 SELECT * FROM delivery_outbox;`);
+      sql.exec(`INSERT INTO delivery_outbox_v10 (deliveryId, scope, operation, key, taskId, botScope, updateId, chatId, text, status, attemptCount, deliveryEpoch, claimToken, claimedBy, claimExpiresAt, nextAttemptAt, lastAttemptStartedAt, lastErrorCode, telegramMessageId, createdAt, updatedAt, deliveredAt) SELECT deliveryId, scope, operation, key, taskId, botScope, updateId, chatId, text, status, attemptCount, deliveryEpoch, claimToken, claimedBy, claimExpiresAt, nextAttemptAt, lastAttemptStartedAt, lastErrorCode, telegramMessageId, createdAt, updatedAt, deliveredAt FROM delivery_outbox;`);
       sql.exec(`DROP TABLE delivery_outbox;`);
       sql.exec(`ALTER TABLE delivery_outbox_v10 RENAME TO delivery_outbox;`);
       sql.exec(`CREATE INDEX IF NOT EXISTS idx_outbox_due ON delivery_outbox(status, nextAttemptAt);`);
@@ -337,6 +337,38 @@ export const MIGRATIONS = [
         VALUES (10, 'v10_workers_journal_long_reply', ?, ?)
         ON CONFLICT(migrationVersion, event) DO NOTHING`,
         JSON.stringify({ gangJournal: true, participants: true, visibility: true, outboxTextMaxChars: 32768 }),
+        migrationNow);
+    }
+  },
+  {
+    version: 11,
+    apply(sql, migrationNow) {
+      // Persistent Gemini circuit breaker. Three consecutive unknown/503
+      // outcomes open a short cooldown without consuming the daily quota.
+      sql.exec(`CREATE TABLE IF NOT EXISTS model_provider_circuit (
+        provider TEXT NOT NULL PRIMARY KEY,
+        consecutive503 INTEGER NOT NULL DEFAULT 0 CHECK(consecutive503 >= 0),
+        openUntil INTEGER NOT NULL DEFAULT 0,
+        updatedAt INTEGER NOT NULL
+      );`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt)
+        VALUES (11, 'v11_gemini_circuit_breaker', ?, ?)
+        ON CONFLICT(migrationVersion, event) DO NOTHING`,
+        JSON.stringify({ provider: 'gemini', threshold: 3, cooldownMs: 300000, refundUnknown503: true }),
+        migrationNow);
+    }
+  },
+  {
+    version: 12,
+    apply(sql, migrationNow) {
+      // Persist per-chunk delivery progress so retries resume at the first
+      // chunk not yet checkpointed instead of replaying the whole reply.
+      sql.exec(`ALTER TABLE delivery_outbox ADD COLUMN nextChunkIndex INTEGER NOT NULL DEFAULT 0;`);
+      sql.exec(`ALTER TABLE delivery_outbox ADD COLUMN chunkCount INTEGER;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt)
+        VALUES (12, 'v12_outbox_chunk_progress', ?, ?)
+        ON CONFLICT(migrationVersion, event) DO NOTHING`,
+        JSON.stringify({ nextChunkIndex: true, chunkCount: true, checkpointAfterEachSuccessfulChunk: true }),
         migrationNow);
     }
   }

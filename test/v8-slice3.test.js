@@ -28,6 +28,29 @@ describe("slice3 worker config and routing", () => {
     expect(getConfiguredWorkers(all).find((w) => w.id === "gemini").baseUrl).toContain("generativelanguage");
   });
 
+  it("records Gemini unknown 503 outcomes for the persistent circuit breaker", async () => {
+    const outcomes = [];
+    const reservations = [];
+    const result = await runWorkers({
+      env: { GEMINI_API_KEY: "gemini-test", QWEN_API_KEY: "qwen-test" },
+      payload: { normalizedText: "test", participants: ["gemini", "qwen"] },
+      reserveQuota: async (reservation) => {
+        reservations.push(reservation);
+        return { allowed: true, quotaDate: "2026-12-19", used: 1, limit: 20 };
+      },
+      recordProviderOutcome: async (outcome) => { outcomes.push(outcome); },
+      fetchImpl: async (url) => String(url).includes("generativelanguage")
+        ? jsonResponse({ error: { message: "private provider body" } }, 503)
+        : chatOk("Qwen продолжил работу"),
+    });
+    expect(reservations).toEqual([{ provider: "gemini", limit: 20 }]);
+    expect(outcomes).toEqual([{
+      provider: "gemini", status: 503, outcome: "unknown", quotaDate: "2026-12-19",
+    }]);
+    expect(result.failures).toContainEqual({ workerId: "gemini", code: "MODEL_HTTP_503_UNKNOWN", outcome: "unknown" });
+    expect(result.reply).toContain("Qwen продолжил работу");
+  });
+
   it("default priority: Gemini first, then cheap paid; explicit selection overrides", async () => {
     const all = {
       QWEN_API_KEY: "k1", ANTHROPIC_API_KEY: "k7",
@@ -295,6 +318,38 @@ describe("slice3 coordinator journal + quota persistence", () => {
     });
   });
 
+  it("Gemini circuit opens after three unknown 503s, refunds quota, and leaves other workers available", async () => {
+    const stub = testEnv.THREE_DROTS_COORDINATOR.get(testEnv.THREE_DROTS_COORDINATOR.idFromName("main"));
+    const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+    const quotaDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date(now));
+    await runInDurableObject(stub, (instance, state) => {
+      state.storage.sql.exec(`DELETE FROM model_provider_circuit WHERE provider='gemini'`);
+      state.storage.sql.exec(`DELETE FROM model_quota_usage WHERE provider='gemini' AND quotaDate=?`, quotaDate);
+      for (let i = 0; i < 3; i++) {
+        const reserved = instance.reserveModelQuotaTransition({ provider: "gemini", limit: 20, now: now + i });
+        expect(reserved.allowed).toBe(true);
+        const recorded = instance.recordModelProviderOutcomeTransition({
+          provider: "gemini", status: 503, outcome: "unknown", quotaDate, now: now + i,
+        });
+        expect(recorded.quotaRefunded).toBe(true);
+        expect(recorded.consecutive503).toBe(i + 1);
+      }
+      const paused = instance.reserveModelQuotaTransition({ provider: "gemini", limit: 20, now: now + 4 });
+      expect(paused).toMatchObject({ allowed: false, reason: "GEMINI_CIRCUIT_OPEN", consecutive503: 3 });
+      const usage = state.storage.sql.exec(
+        `SELECT usedCount FROM model_quota_usage WHERE provider='gemini' AND quotaDate=?`, quotaDate,
+      ).one();
+      expect(usage.usedCount).toBe(0);
+      const other = instance.reserveModelQuotaTransition({ provider: "qwen", limit: 20, now: now + 4 });
+      expect(other.allowed).toBe(true);
+      const afterCooldown = instance.reserveModelQuotaTransition({ provider: "gemini", limit: 20, now: now + 300003 });
+      expect(afterCooldown.allowed).toBe(true);
+      expect(afterCooldown.reason).toBeUndefined();
+    });
+  });
+
   it("getJournalContext returns bounded open journal only", async () => {
     const journal = await getJournalContext(testEnv, { chatId: "slice3-no-such-chat" });
     expect(journal).toMatchObject({ entries: [], contextText: "", truncated: false });
@@ -462,9 +517,9 @@ describe("slice3 audit fixes (Skynet)", () => {
     expect(result.failures.map((f) => f.code)).toContain("EXECUTION_TIME_BUDGET_EXHAUSTED");
   });
 
-  it("migrates populated V9 to V10 preserving payloads and outbox rows", async () => {
+  it("migrates populated V9 to V12 preserving payloads and outbox rows", async () => {
     const stub = env.THREE_DROTS_COORDINATOR.get(
-      env.THREE_DROTS_COORDINATOR.idFromName("migration-v9-v10"),
+      env.THREE_DROTS_COORDINATOR.idFromName("migration-v9-v12"),
     );
     await runInDurableObject(stub, (_i, state) => {
       const sql = state.storage.sql;
@@ -499,7 +554,7 @@ describe("slice3 audit fixes (Skynet)", () => {
       );
 
       runMigrations(sql, MIGRATIONS, now + 1000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(10);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(12);
       const payload = sql.exec(
         `SELECT normalizedText, participants, visibility FROM task_payloads WHERE taskId='telegram_8001'`,
       ).one();
