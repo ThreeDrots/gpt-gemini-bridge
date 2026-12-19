@@ -224,6 +224,8 @@ export function applySuccessfulPayment(sql, { ownerId, invoicePayload, currency,
 export function creditReferral(sql, { invitedTelegramId, referralCode, now = Date.now() }) {
   const inviter = one(sql, `SELECT * FROM pub_users WHERE referral_code=?`, referralCode);
   if (!inviter) return { error: "referral_rejected", status: 400 };
+  const existingInvited = one(sql, `SELECT * FROM pub_users WHERE telegram_user_id=?`, invitedTelegramId);
+  if (existingInvited) return { ok: true, credited: false, reason: "already_existing_user" };
   const invited = ensureUser(sql, invitedTelegramId, now);
   if (invited.id === inviter.id) return { error: "referral_rejected", status: 400 };
   if (invited.first_inviter_user_id) return { ok: true, credited: false, reason: "already_attributed" };
