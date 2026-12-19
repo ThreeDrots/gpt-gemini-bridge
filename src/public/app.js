@@ -41,7 +41,7 @@ textarea,input{width:100%;background:#1c1c1c;color:var(--text);border:1px solid 
 nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92);display:flex;justify-content:space-around;padding:12px;border:1px solid #2c2c2c;border-radius:24px}
 nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;font-size:14px;flex:1}nav button.on{color:var(--gold)}
 </style></head><body>
-<div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;top:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
+<div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;bottom:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
 <div class="sub">Загрузи фото или опиши образ — получи фото. Все фото в HD-качестве. Бесплатное — с аккуратной подписью &Dr, платное — сразу чистое.</div>
 <div class="counters" id="counters"><span class="chip">Загрузка…</span></div>
 <div id="status" class="muted"></div>
