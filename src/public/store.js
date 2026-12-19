@@ -294,7 +294,7 @@ export function settleAssistant(sql, { ownerId, source, eventId, success, now = 
   } else if (source === "paid") {
     const settled = one(sql, `SELECT * FROM pub_ledger WHERE idempotency_key=?`, `asst-settle:${eventId}`);
     if (settled) return { ok: true, cached: true, balances: getBalances(sql, ownerId, now) };
-    sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at) VALUES (?,?,'assistant_messages',?,0,'assistant_message',?,?,?)`, uid("led"), ownerId, success ? 'consume' : 'release', eventId, `asst-settle:${eventId}`, now);
+    sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at) VALUES (?,?,'assistant_messages',?,?,'assistant_message',?,?,?)`, uid("led"), ownerId, success ? 'consume' : 'release', success ? 0 : 1, eventId, `asst-settle:${eventId}`, now);
     if (success) {
       sql.exec(`UPDATE pub_balances SET reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind='assistant_messages' AND reserved>0`, now, ownerId);
     } else {
@@ -313,9 +313,9 @@ export function deleteAsset(sql, { ownerId, assetId, now = Date.now() }) {
   return { ok: true, deleted: siblings.length, objectKeys: siblings.flatMap(a => [a.object_key, a.signed_object_key]).filter(k => k && !k.startsWith("http")) };
 }
 
-// Delete account: wipe public data, keep payment rows anonymized for
-// accounting (owner link removed is impossible without FK change, so rows
-// stay but user is tombstoned and all assets/balances/ledger removed).
+// Delete account: wipe public data. Payment rows are retained as-is for
+// accounting/chargeback evidence (retention policy); orders and referrals
+// are deleted, user is tombstoned, assets/balances/ledger removed.
 export function deleteAccount(sql, { ownerId, now = Date.now() }) {
   const user = one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId);
   if (!user) return { error: "not_found", status: 404 };

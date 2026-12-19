@@ -121,6 +121,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   if (path === "/session" && request.method === "POST") {
     const verified = await verifyInitData(body.initData || "", env.PUBLIC_TELEGRAM_BOT_TOKEN);
     if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
+    if (verified.startParam) await publicCall(env, "creditReferral", { invitedTelegramId: verified.telegramUserId, referralCode: verified.startParam }).catch(() => null);
     const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
     return json({ ok: true, user: data.user, balances: data.balances, server_time: Date.now() });
   }
@@ -136,10 +137,10 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const { asset } = await publicCall(env, "getAsset", { ownerId, assetId: photo[1] });
       const key = asset.object_key;
       if (!key) return json({ ok: false, error_code: "not_found" }, 404);
-      if (/^https:\/\//.test(key)) { let host=""; try { host=new URL(key).hostname; } catch { return json({ ok:false, error_code:"not_found" },404); } if (!/(^|\.)replicate\.delivery$/.test(host)) return json({ ok:false, error_code:"not_found" },404); const upstream = await fetch(key, { signal: AbortSignal.timeout(10000) }).catch(()=>null); if (!upstream) return json({ ok:false, error_code:"upstream_timeout" },504); if (!upstream.ok) return json({ ok: false, error_code: "not_found" }, 404); return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "image/jpeg", "Cache-Control": "private, max-age=3600" } }); }
+      if (/^https:\/\//.test(key)) { let host=""; try { host=new URL(key).hostname; } catch { return json({ ok:false, error_code:"not_found" },404); } if (!/(^|\.)replicate\.delivery$/.test(host)) return json({ ok:false, error_code:"not_found" },404); const upstream = await fetch(key, { signal: AbortSignal.timeout(10000) }).catch(()=>null); if (!upstream) return json({ ok:false, error_code:"upstream_timeout" },504); if (!upstream.ok) return json({ ok: false, error_code: "not_found" }, 404); return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "image/jpeg", "Cache-Control": "private, max-age=300" } }); }
       const obj = env.PUBLIC_R2 ? await env.PUBLIC_R2.get(key) : null;
       if (!obj) return json({ ok: false, error_code: "not_found" }, 404);
-      return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=3600" } });
+      return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=300" } });
     }
     if (path === "/generations" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
