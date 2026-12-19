@@ -32,6 +32,7 @@ export async function handlePublicWebhook(request, env) {
     return json({ ok: false, error: "UNAUTHORIZED" }, 403);
   }
   let update; try { update = await request.json(); } catch { return json({ ok: false, error: "INVALID_JSON" }, 400); }
+  if (!Number.isInteger(update.update_id)) return json({ ok: false, error: "INVALID_UPDATE" }, 400);
   const dedup = await publicCall(env, "markWebhookUpdate", { updateId: update.update_id }).catch(() => null);
   if (dedup?.duplicate) return json({ ok: true, duplicate: true });
 
@@ -125,7 +126,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const { asset } = await publicCall(env, "getAsset", { ownerId, assetId: photo[1] });
       const key = asset.object_key;
       if (!key) return json({ ok: false, error_code: "not_found" }, 404);
-      if (/^https?:\/\//.test(key)) { const upstream = await fetch(key); if (!upstream.ok) return json({ ok: false, error_code: "not_found" }, 404); return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "image/jpeg", "Cache-Control": "private, max-age=3600" } }); }
+      if (/^https?:\/\//.test(key)) { let host=""; try { host=new URL(key).hostname; } catch { return json({ ok:false, error_code:"not_found" },404); } if (!/(^|\.)replicate\.delivery$/.test(host)) return json({ ok:false, error_code:"not_found" },404); const upstream = await fetch(key, { signal: AbortSignal.timeout(10000) }).catch(()=>null); if (!upstream) return json({ ok:false, error_code:"upstream_timeout" },504); if (!upstream.ok) return json({ ok: false, error_code: "not_found" }, 404); return new Response(upstream.body, { headers: { "Content-Type": upstream.headers.get("Content-Type") || "image/jpeg", "Cache-Control": "private, max-age=3600" } }); }
       const obj = env.PUBLIC_R2 ? await env.PUBLIC_R2.get(key) : null;
       if (!obj) return json({ ok: false, error_code: "not_found" }, 404);
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=3600" } });
@@ -149,7 +150,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     const jobMatch = path.match(/^\/generations\/([^/]+)$/);
     if (jobMatch && request.method === "GET") {
       const r = await publicCall(env, "getJob", { ownerId, jobId: jobMatch[1] });
-      if (r.job.status === "queued" || r.job.status === "running") {
+      if (r.job.status === "queued" || (r.job.status === "running" && r.job.claimed_at && r.job.claimed_at < Date.now() - 5*60*1000)) {
         const run = processGenerationJob(env, r.job.id, {});
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
