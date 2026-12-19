@@ -130,6 +130,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   if (session.error) return json({ ok: false, error_code: session.error }, session.status);
   const ownerId = session.user.id;
   try {
+    if (path === "/stats") return json({ ok: true, ...(await publicCall(env, "stats", {})) });
     if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances });
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);

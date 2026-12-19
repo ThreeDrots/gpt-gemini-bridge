@@ -333,6 +333,7 @@ export class ThreeDrotsCoordinator extends DurableObject {
         case "createGeneration": { const r = pub.createGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
         case "markRunning": pub.markGenerationRunning(sql, payload.jobId, now); return { ok: true, data: {} };
         case "finishGeneration": { const r = pub.finishGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
+        case "stats": return { ok: true, data: pub.publicStats(sql) };
         case "gallery": return { ok: true, data: { assets: pub.galleryAssets(sql, payload.ownerId) } };
         case "getAsset": { const r = pub.getAssetForOwner(sql, payload.ownerId, payload.assetId); return r.error ? r : { ok: true, data: { asset: r.asset } }; }
         case "hdUnlock": { const r = pub.hdUnlock(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }

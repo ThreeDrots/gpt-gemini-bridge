@@ -353,3 +353,8 @@ export function verifyWebhookClaim(sql, { updateId, claimToken }) {
   const row = one(sql, `SELECT claim_token, status FROM pub_webhook_updates WHERE update_id=?`, updateId);
   return { ok: Boolean(row && row.status === 'processing' && row.claim_token === claimToken) };
 }
+
+export function publicStats(sql) {
+  const c = (q) => one(sql, q)?.n ?? 0;
+  return { users: c(`SELECT COUNT(*) AS n FROM pub_users`), generations_ready: c(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE status='ready'`), payments: c(`SELECT COUNT(*) AS n FROM pub_payments`) };
+}
