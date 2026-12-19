@@ -95,7 +95,7 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   const job = one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId);
   if (!job) return { error: "not_found", status: 404 };
   if (["ready", "failed_definite", "moderated"].includes(job.status)) return { ok: true, job, cached: true };
-  if (job.claim_token && job.claim_token !== claimToken) return { error: "stale_claim", status: 409 };
+  if (!claimToken || !job.claim_token || job.claim_token !== claimToken) return { error: "stale_claim", status: 409 };
   sql.exec(`INSERT INTO pub_provider_attempts (id, owner_user_id, generation_job_id, provider, model, attempt_no, outcome, provider_request_id, error_code, created_at)
     VALUES (?,?,?,'replicate',?,1,?,?,?,?) ON CONFLICT(generation_job_id, attempt_no) DO NOTHING`,
     uid("att"), job.owner_user_id, jobId, model, outcome === "success" ? "definite_success" : outcome, providerRequestId, errorCode, now);

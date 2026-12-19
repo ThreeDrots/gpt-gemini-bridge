@@ -28,7 +28,7 @@ describe("public generator slice 1", () => {
       const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
       expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "dog", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h2", now: T0 }).error).toBe("idempotency_conflict");
-      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/1.jpg", model: "bytedance/seedream-4", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/1.jpg", model: "bytedance/seedream-4", now: T0 });
       expect(done.job.status).toBe("ready");
       expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("signed_preview");
       const b = pub.getBalances(sql, u.id, T0);
@@ -42,11 +42,11 @@ describe("public generator slice 1", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 1002, T0);
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "f1", requestHash: "h", now: T0 });
-      const failed = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const failed = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
       expect(failed.refunded).toBe(true);
       expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
       const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "y", resource: "free_rolling", idempotencyKey: "f2", requestHash: "h", now: T0 });
-      const unknown = pub.finishGeneration(sql, { jobId: b.job.id, outcome: "unknown", errorCode: "PROVIDER_TIMEOUT_UNKNOWN", now: T0 });
+      pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "test-token", now: T0 }); const unknown = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "test-token", outcome: "unknown", errorCode: "PROVIDER_TIMEOUT_UNKNOWN", now: T0 });
       expect(unknown.refunded).toBe(false);
       expect(unknown.job.reconciliation_deadline).toBeGreaterThan(T0);
       expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(1);
@@ -58,7 +58,7 @@ describe("public generator slice 1", () => {
       const owner = pub.ensureUser(sql, 1003, T0);
       const stranger = pub.ensureUser(sql, 1004, T0);
       const a = pub.createGeneration(sql, { ownerId: owner.id, prompt: "x", resource: "free_rolling", idempotencyKey: "o1", requestHash: "h", now: T0 });
-      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/2.jpg", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/2.jpg", now: T0 });
       expect(pub.getAssetForOwner(sql, stranger.id, done.assets[0].id).error).toBe("forbidden_owner");
       const clean = sql.exec(`SELECT id FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, a.job.id).one();
       expect(pub.getAssetForOwner(sql, owner.id, clean.id).error).toBe("forbidden_owner");
@@ -92,7 +92,7 @@ describe("public generator slice 1", () => {
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(1);
 
       const a = pub.createGeneration(sql, { ownerId: inviter.id, prompt: "x", resource: "free_rolling", idempotencyKey: "hd1", requestHash: "h", now: T0 });
-      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "https://img/3.jpg", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/3.jpg", now: T0 });
       const unlock = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u1", now: T0 });
       expect(unlock.asset.kind).toBe("hd_unlocked");
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(0);

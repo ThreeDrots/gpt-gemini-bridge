@@ -100,7 +100,7 @@ describe("public generator slice 2", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2006, T0);
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "d1", requestHash: "h", now: T0 });
-      const done = pub.finishGeneration(sql, { jobId: a.job.id, outcome: "success", outputUrl: "pub/u/job/clean.jpg", signedUrl: "pub/u/job/signed.jpg", storageProvider: "r2", signatureStatus: "overlay_plan_only", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "pub/u/job/clean.jpg", signedUrl: "pub/u/job/signed.jpg", storageProvider: "r2", signatureStatus: "overlay_plan_only", now: T0 });
       expect(done.assets[0].signature_status).toBe("overlay_plan_only");
       const del = pub.deleteAsset(sql, { ownerId: u.id, assetId: done.assets[0].id, now: T0 });
       expect(del.deleted).toBe(2);
