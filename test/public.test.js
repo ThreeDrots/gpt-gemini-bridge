@@ -71,6 +71,7 @@ describe("public generator slice 1", () => {
       const u = pub.ensureUser(sql, 1005, T0);
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_100", now: T0 });
       const pay = { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 100, telegramPaymentChargeId: "charge_1", now: T0 };
+      expect(pub.validatePreCheckout(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 100, now: T0 }).ok).toBe(true);
       const first = pub.applySuccessfulPayment(sql, pay);
       const second = pub.applySuccessfulPayment(sql, pay);
       expect(second.cached).toBe(true);
