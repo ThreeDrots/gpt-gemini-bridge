@@ -162,7 +162,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     const jobMatch = path.match(/^\/generations\/([^/]+)$/);
     if (jobMatch && request.method === "GET") {
       const r = await publicCall(env, "getJob", { ownerId, jobId: jobMatch[1] });
-      if ((r.job.status === "queued" && r.job.created_at < Date.now() - 30000) || (r.job.status === "running" && r.job.claimed_at && r.job.claimed_at < Date.now() - 5*60*1000)) {
+      if ((r.job.status === "queued" && r.job.created_at < Date.now() - 30000) || (r.job.status === "running" && r.job.claimed_at && r.job.claimed_at < Date.now() - 90*1000)) {
         if (r.job.input_kind === "photo") {
           const claimToken = crypto.randomUUID();
           const claim = await publicCall(env, "claimGeneration", { jobId: r.job.id, claimToken });
