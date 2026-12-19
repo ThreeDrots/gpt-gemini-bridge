@@ -42,11 +42,11 @@ nav{position:fixed;left:12px;right:12px;bottom:12px;background:rgba(20,20,20,.92
 nav button{background:none;color:var(--muted);font-weight:600;padding:8px 4px;font-size:14px;flex:1}nav button.on{color:var(--gold)}
 </style></head><body>
 <div id="homehead"><div id="hero" style="height:260px;border-radius:24px;background-size:cover;background-position:center top;margin-bottom:14px;position:relative"><span class="chip" style="position:absolute;bottom:12px;left:12px">&Dr · фотостудия в Telegram</span></div><h1>Фото генератор &Dr</h1>
-<div class="sub">Загрузи фото или опиши образ — получи фото. Все фото в HD-качестве. Бесплатное — с аккуратной подписью &Dr, платное — сразу чистое.</div>
+<div class="sub">Загрузи фото или опиши образ — получи фото в HD. Твоё лицо сохраняется.</div>
 <div class="counters" id="counters"><span class="chip">Загрузка…</span></div>
-<div id="status" class="muted"></div></div>
+<div class="muted" style="margin:6px 2px">Чистое HD — 10 ⭐ · 12 фото + 100 сообщений — 100 ⭐</div><div id="status" class="muted"></div></div>
 
-<section id="tab-home"><div class="row" style="overflow:visible"><button class="ghost" style="flex:1" onclick="document.getElementById('photo').scrollIntoView({behavior:'smooth'})">⬆ Загрузить фото</button><button class="ghost" style="flex:1" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Описать образ</button></div>
+<section id="tab-home"><div class="row" style="overflow:visible"><button class="ghost" style="flex:1" onclick="document.getElementById('photo').scrollIntoView({behavior:'smooth'})">⬆ Загрузить фото</button><button class="ghost" style="flex:1" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Получить фото по описанию</button></div>
 <h3 style="font-family:Georgia,serif;font-size:24px">Популярные образы</h3><div class="row" id="recipes"></div>
 <div class="card">
 <label class="muted">Твоё фото (необязательно) · после генерации не храним без согласия</label>
@@ -112,8 +112,8 @@ function fmtCountdown(ts){if(!ts)return"";let s=Math.max(0,Math.floor((ts-Date.n
 let lastBalances=null;function updateSummary(){if(!lastBalances)return;const b=lastBalances;const paid=$("resource").value==="paid";$("createSummary").textContent=paid?("Создастся чистое HD без подписи. Спишется 1 платное фото, останется "+Math.max(0,b.photo_credits-1)+". Бесплатные не спишутся."):("Создастся фото с подписью &Dr. Спишется 1 бесплатная генерация, останется "+Math.max(0,b.free_generations.available-1)+" из "+b.free_generations.limit+", вернётся через 24 часа. Платные не спишутся.");document.querySelectorAll(".price").forEach(el=>{if(el.textContent.includes("фото"))el.textContent="1 фото · бесплатно осталось "+b.free_generations.available;});}
 function renderBalances(b){if(!b)return;lastBalances=b;$("counters").innerHTML=
  "<span class=chip>Фото бесплатно: "+b.free_generations.available+" из "+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+"</span>"+
- "<span class=chip>Помощник: "+b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit+"</span>"+
- "<span class=chip>Платные фото: "+b.photo_credits+" · HD за друга: "+b.referral_hd_credits+"</span>";updateSummary();
+ "<span class=chip>Сообщений помощника: "+b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit+"</span>"+
+ "<span class=chip>Платные фото: "+b.photo_credits+" · HD-кредит за приглашённого друга: "+b.referral_hd_credits+"</span>";updateSummary();
  $("pfFree").textContent=b.free_generations.available+" из "+b.free_generations.limit;$("pfAsst").textContent=b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit;$("pfRef").textContent=b.referral_hd_credits;$("pfPaid").textContent=b.photo_credits; $("pfMsg").textContent=b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
 $("hero").style.backgroundImage="url("+RECIPES[1].img+")";$("showcase").innerHTML=RECIPES.slice(0,3).map(r=>'<div class="recipe"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>пример</span></div>').join("");$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
