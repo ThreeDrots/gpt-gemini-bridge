@@ -28,7 +28,7 @@ h1{font-family:system-ui,sans-serif;font-size:26px;margin:4px 0;color:var(--gold
 .counters{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
 .chip{background:var(--card);border:1px solid #262626;border-radius:999px;padding:6px 12px;font-size:13px}
 .row{display:flex;gap:10px;overflow-x:auto;padding:6px 0}
-.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;display:block;margin-bottom:8px}.recipe{min-width:128px;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
+.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}.recipe b{position:absolute;left:14px;right:14px;bottom:44px;font-size:20px;text-shadow:0 2px 12px #000}.recipe .price{position:absolute;left:14px;bottom:12px;background:rgba(0,0,0,.55);padding:5px 10px;border-radius:999px;font-size:13px;color:var(--gold)}.recipe{min-width:240px;padding:0;overflow:hidden;position:relative;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
 .recipe.sel{border-color:var(--gold)}
 button{background:var(--accent);color:#000;border:0;border-radius:999px;padding:13px 16px;font-weight:700;font-size:15px;cursor:pointer}
 button.ghost{background:var(--card);color:var(--text);border:1px solid #262626}
@@ -47,18 +47,18 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <div id="status" class="muted"></div>
 
 <section id="tab-home">
-<h3>Популярные образы</h3><div class="row" id="recipes"></div>
+<h3 style="letter-spacing:1px;color:var(--muted)">РЕЦЕПТЫ</h3><div class="row" id="recipes"></div>
 <div class="card">
-<label class="muted">Твоё фото (необязательно)</label>
+<label class="muted">Элемент · твоё фото (необязательно)</label>
 <input type="file" id="photo" accept="image/jpeg,image/png,image/webp">
 <div id="photoName" class="muted"></div>
 <label class="muted">Или опиши образ своими словами</label>
-<textarea id="prompt" rows="3" placeholder="хочу на пляже красиво"></textarea>
+<textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт ниже"></textarea>
 <label class="muted">Чем платим</label>
 <select id="resource" style="width:100%;padding:12px;border-radius:14px;background:var(--card);color:var(--text)">
 <option value="free_rolling">Бесплатная генерация (с подписью)</option>
 <option value="paid">Платная чистая HD</option></select>
-<p><button id="generate" style="width:100%">Сгенерировать фото</button></p>
+<p><button id="generate" style="width:100%">Создать · 1 фото</button></p>
 <div id="genStatus" class="muted"></div>
 </div>
 <div class="card"><h3>Помощник &Dr</h3>
@@ -68,7 +68,7 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <div id="asstOut" class="muted"></div></div>
 </section>
 
-<section id="tab-gallery" hidden><h3>Твои генерации</h3><div class="gallery" id="gallery"></div></section>
+<section id="tab-gallery" hidden><h3 style="letter-spacing:1px;color:var(--muted)">ТВОИ ГЕНЕРАЦИИ</h3><div class="gallery" id="gallery"></div></section>
 
 <section id="tab-profile" hidden>
 <div class="card"><h3>Баланс</h3><div id="balance" class="muted"></div></div>
@@ -82,7 +82,7 @@ nav button{background:none;color:var(--muted);font-weight:600}nav button.on{colo
 <p><button id="deleteAccount" class="ghost">Удалить аккаунт и фото</button></p>
 </section>
 
-<nav><button data-tab="home" class="on">Главная</button><button data-tab="gallery">Галерея</button><button data-tab="profile">Профиль</button></nav>
+<nav><button data-tab="home" class="on">Картинки</button><button data-tab="gallery">Твои фото</button><button data-tab="profile">Профиль</button></nav>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){tg.ready();tg.expand();}
 const initData=tg?tg.initData:"";
@@ -96,7 +96,7 @@ function renderBalances(b){if(!b)return;$("counters").innerHTML=
  "<span class=chip>Чистые HD: "+b.photo_credits+"</span>";
  $("balance").textContent="Фото бесплатно: "+b.free_generations.available+"/"+b.free_generations.limit+fmtCountdown(b.free_generations.next_return_at)+" · Помощник бесплатно: "+b.free_assistant_messages.available+"/"+b.free_assistant_messages.limit+" · Куплено фото: "+b.photo_credits+" · HD за друга: "+b.referral_hd_credits+" · Сообщений куплено: "+b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};
-$("recipes").innerHTML=RECIPES.map(r=>'<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b></div>').join("");
+$("recipes").innerHTML=RECIPES.map(r=> '<div class="recipe" data-id="'+r.id+'"><img src="'+r.img+'" alt=""><b>'+r.title+'</b><span class=price>1 фото · 2 бесплатно</span></div>').join("");
 document.querySelectorAll(".recipe").forEach(el=>el.onclick=()=>{document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));el.classList.add("sel");selectedRecipe=RECIPES.find(r=>r.id===el.dataset.id);$("prompt").value=selectedRecipe.title;});
 $("photo").onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{photoDataUrl=rd.result;$("photoName").textContent="Фото выбрано: "+f.name;};rd.readAsDataURL(f);};
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;renderBalances(s.balances);await loadGallery();}catch(e){$("status").innerHTML='<span class=err>Открой приложение внутри Telegram-бота.</span>';}}
