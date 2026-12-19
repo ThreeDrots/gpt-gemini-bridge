@@ -21,24 +21,24 @@ export function appHtml() {
 <title>Фото генератор &Dr</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#14100c;--card:#211a13;--gold:#e8c476;--text:#f5ead6;--muted:#b8a888;--accent:#c9a24b}
+:root{--bg:#000000;--card:#141414;--gold:#a7f3b8;--text:#ffffff;--muted:#9a9a9a;--accent:#a7f3b8}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:16px 14px 90px}
-h1{font-family:Georgia,serif;font-size:26px;margin:4px 0;color:var(--gold)}
+h1{font-family:system-ui,sans-serif;font-size:26px;margin:4px 0;color:var(--gold)}
 .sub{color:var(--muted);font-size:14px;margin-bottom:12px}
 .counters{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
-.chip{background:var(--card);border:1px solid #3a2f20;border-radius:999px;padding:6px 12px;font-size:13px}
+.chip{background:var(--card);border:1px solid #262626;border-radius:999px;padding:6px 12px;font-size:13px}
 .row{display:flex;gap:10px;overflow-x:auto;padding:6px 0}
-.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;display:block;margin-bottom:8px}.recipe{min-width:128px;background:var(--card);border:1px solid #3a2f20;border-radius:16px;padding:14px;cursor:pointer}
+.recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;display:block;margin-bottom:8px}.recipe{min-width:128px;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
 .recipe.sel{border-color:var(--gold)}
-button{background:var(--accent);color:#1a1409;border:0;border-radius:14px;padding:13px 16px;font-weight:700;font-size:15px;cursor:pointer}
-button.ghost{background:var(--card);color:var(--text);border:1px solid #3a2f20}
-textarea,input{width:100%;background:var(--card);color:var(--text);border:1px solid #3a2f20;border-radius:14px;padding:12px;font-size:15px}
-.card{background:var(--card);border:1px solid #3a2f20;border-radius:18px;padding:14px;margin:12px 0}
+button{background:var(--accent);color:#000;border:0;border-radius:999px;padding:13px 16px;font-weight:700;font-size:15px;cursor:pointer}
+button.ghost{background:var(--card);color:var(--text);border:1px solid #262626}
+textarea,input{width:100%;background:var(--card);color:var(--text);border:1px solid #262626;border-radius:14px;padding:12px;font-size:15px}
+.card{background:var(--card);border:1px solid #262626;border-radius:18px;padding:14px;margin:12px 0}
 .gallery{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .gallery figure{margin:0;position:relative}.gallery img{width:100%;border-radius:14px;display:block}
 .sig{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:12px;background:rgba(20,16,12,.55);padding:4px;border-radius:8px}
 .muted{color:var(--muted);font-size:13px}.err{color:#ff9c8a}
-nav{position:fixed;left:0;right:0;bottom:0;background:#1c1610;display:flex;justify-content:space-around;padding:10px;border-top:1px solid #3a2f20}
+nav{position:fixed;left:0;right:0;bottom:0;background:#0a0a0a;display:flex;justify-content:space-around;padding:10px;border-top:1px solid #262626}
 nav button{background:none;color:var(--muted);font-weight:600}nav button.on{color:var(--gold)}
 </style></head><body>
 <h1>Фото генератор &Dr</h1>
