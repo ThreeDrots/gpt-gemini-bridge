@@ -44,7 +44,7 @@ export async function handlePublicWebhook(request, env) {
       await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
     } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
     await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
-    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
+    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
     return json({ ok: true });
   }
   const msg = update.message;
@@ -55,7 +55,7 @@ export async function handlePublicWebhook(request, env) {
       ownerId: user.id, invoicePayload: p.invoice_payload, currency: p.currency,
       totalAmount: p.total_amount, telegramPaymentChargeId: p.telegram_payment_charge_id,
     });
-    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
+    await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
     return json({ ok: true });
   }
   if (typeof msg?.text === "string" && msg.from?.id) {
@@ -69,7 +69,7 @@ export async function handlePublicWebhook(request, env) {
       });
     }
   }
-  await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id }).catch(() => null);
+  await publicCall(env, "completeWebhookUpdate", { updateId: update.update_id, claimToken: dedup?.claimToken }).catch(() => null);
   return json({ ok: true });
 }
 
@@ -143,7 +143,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       if (!upload.ok) return json({ ok: false, error_code: upload.error }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash });
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl) });
       if (!created.cached) {
         const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl });
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
@@ -155,6 +155,14 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (jobMatch && request.method === "GET") {
       const r = await publicCall(env, "getJob", { ownerId, jobId: jobMatch[1] });
       if ((r.job.status === "queued" && r.job.created_at < Date.now() - 30000) || (r.job.status === "running" && r.job.claimed_at && r.job.claimed_at < Date.now() - 5*60*1000)) {
+        if (r.job.input_kind === "photo") {
+          const claimToken = crypto.randomUUID();
+          const claim = await publicCall(env, "claimGeneration", { jobId: r.job.id, claimToken });
+          if (claim.claimed) await publicCall(env, "finishGeneration", { jobId: r.job.id, claimToken, outcome: "definite_failure", errorCode: "input_lost_recovery", botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
+          const after = await publicCall(env, "getJob", { ownerId, jobId: r.job.id });
+          const { balances } = await publicCall(env, "balances", { ownerId });
+          return json({ ok: true, job: after.job, assets: after.assets, balances });
+        }
         const run = processGenerationJob(env, r.job.id, {});
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }

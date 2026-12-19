@@ -15,6 +15,9 @@ export function ensureUser(sql, telegramUserId, now = Date.now()) {
     sql.exec(`INSERT INTO pub_users (id, telegram_user_id, status, referral_code, created_at) VALUES (?,?, 'active', ?, ?)`,
       id, telegramUserId, crypto.randomUUID().replaceAll("-", "").slice(0, 16), now);
     user = one(sql, `SELECT * FROM pub_users WHERE id=?`, id);
+  } else if (user.status === 'deleted') {
+    sql.exec(`UPDATE pub_users SET status='active', deleted_at=NULL, referral_code=? WHERE id=?`, crypto.randomUUID().replaceAll("-", "").slice(0, 16), user.id);
+    user = one(sql, `SELECT * FROM pub_users WHERE id=?`, user.id);
   }
   return user;
 }
@@ -54,7 +57,7 @@ export function getBalances(sql, ownerId, now = Date.now()) {
 
 // Reserve one generation. resource: free_rolling | paid. Idempotent by
 // (owner, idempotency_key); same key + other hash = conflict.
-export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, now = Date.now() }) {
+export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
@@ -68,9 +71,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   } else return { error: "resource_choice_required", status: 400, balances: getBalances(sql, ownerId, now) };
 
   const jobId = uid("job");
-  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at)
-    VALUES (?,?,?,?, 'queued', ?,?,?,?,?)`,
-    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now);
+  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind)
+    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`,
+    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none");
   if (resource === "free_rolling") {
     sql.exec(`INSERT INTO pub_rolling_events (id, owner_user_id, resource_kind, related_type, related_id, status, reserved_at, idempotency_key, created_at)
       VALUES (?,?, 'free_generation','generation_job',?,'reserved',?,?,?)`, uid("evt"), ownerId, jobId, now, `gen:${idempotencyKey}`, now);
@@ -146,7 +149,7 @@ export function galleryAssets(sql, ownerId, jobId = null) {
   const rows = jobId
     ? all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND generation_job_id=? AND status='available' ORDER BY created_at`, ownerId, jobId)
     : all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND status='available' ORDER BY created_at DESC LIMIT 100`, ownerId);
-  return rows.map(r => ({ id: r.id, kind: r.kind, generation_job_id: r.generation_job_id, url: r.object_key, overlay_plan: r.overlay_plan ? JSON.parse(r.overlay_plan) : null, expires_at: r.expires_at, created_at: r.created_at, signature_status: r.signature_status || null }));
+  return rows.map(r => ({ id: r.id, kind: r.kind, generation_job_id: r.generation_job_id, url: "/public/api/photo/" + r.id, overlay_plan: r.overlay_plan ? JSON.parse(r.overlay_plan) : null, expires_at: r.expires_at, created_at: r.created_at, signature_status: r.signature_status || null }));
 }
 export function getAssetForOwner(sql, ownerId, assetId) {
   const asset = one(sql, `SELECT * FROM pub_photo_assets WHERE id=?`, assetId);
@@ -178,7 +181,7 @@ export function hdUnlock(sql, { ownerId, assetId, idempotencyKey, now = Date.now
   sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
     VALUES (?,?,?,'consume',-1,'hd_unlock',?,?,?)`, uid("led"), ownerId, source, unlockId, `hd:${unlockId}`, now);
   sql.exec(`UPDATE pub_photo_assets SET kind='hd_unlocked', status='available' WHERE id=?`, clean.id);
-  return { ok: true, unlock: one(sql, `SELECT * FROM pub_hd_unlocks WHERE id=?`, unlockId), asset: { id: clean.id, kind: "hd_unlocked", url: clean.object_key } };
+  return { ok: true, unlock: one(sql, `SELECT * FROM pub_hd_unlocks WHERE id=?`, unlockId), asset: { id: clean.id, kind: "hd_unlocked", url: "/public/api/photo/" + clean.id } };
 }
 
 export function createOrder(sql, { ownerId, packageCode, now = Date.now() }) {
@@ -317,9 +320,10 @@ export function deleteAccount(sql, { ownerId, now = Date.now() }) {
   const user = one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId);
   if (!user) return { error: "not_found", status: 404 };
   const assets = all(sql, `SELECT object_key, signed_object_key FROM pub_photo_assets WHERE owner_user_id=?`, ownerId);
-  for (const table of ["pub_photo_assets", "pub_generation_jobs", "pub_rolling_events", "pub_balances", "pub_ledger", "pub_hd_unlocks", "pub_rate_events", "pub_provider_attempts"]) {
+  for (const table of ["pub_photo_assets", "pub_generation_jobs", "pub_rolling_events", "pub_balances", "pub_ledger", "pub_hd_unlocks", "pub_rate_events", "pub_provider_attempts", "pub_orders"]) {
     sql.exec(`DELETE FROM ${table} WHERE owner_user_id=?`, ownerId);
   }
+  sql.exec(`DELETE FROM pub_referrals WHERE inviter_user_id=? OR invited_user_id=?`, ownerId, ownerId);
   sql.exec(`UPDATE pub_users SET status='deleted', deleted_at=?, referral_code=? WHERE id=?`, now, `deleted-${ownerId}`, ownerId);
   return { ok: true, objectKeys: assets.flatMap(a => [a.object_key, a.signed_object_key]).filter(k => k && !k.startsWith("http")) };
 }
@@ -329,11 +333,12 @@ export function markWebhookUpdate(sql, { updateId, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_webhook_updates WHERE update_id=?`, updateId);
   if (existing && existing.status === 'completed') return { duplicate: true };
   if (existing && existing.claimed_at && existing.claimed_at > now - 60000) return { duplicate: true, processing: true };
-  if (!existing) sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at, status, claimed_at) VALUES (?,?, 'processing', ?)`, updateId, now, now);
-  else sql.exec(`UPDATE pub_webhook_updates SET claimed_at=? WHERE update_id=?`, now, updateId);
-  return { duplicate: false };
+  const claimToken = crypto.randomUUID();
+  if (!existing) sql.exec(`INSERT INTO pub_webhook_updates (update_id, created_at, status, claimed_at, claim_token) VALUES (?,?, 'processing', ?, ?)`, updateId, now, now, claimToken);
+  else sql.exec(`UPDATE pub_webhook_updates SET claimed_at=?, claim_token=? WHERE update_id=?`, now, claimToken, updateId);
+  return { duplicate: false, claimToken };
 }
-export function completeWebhookUpdate(sql, { updateId, now = Date.now() }) {
-  sql.exec(`UPDATE pub_webhook_updates SET status='completed', completed_at=? WHERE update_id=?`, now, updateId);
+export function completeWebhookUpdate(sql, { updateId, claimToken = null, now = Date.now() }) {
+  sql.exec(`UPDATE pub_webhook_updates SET status='completed', completed_at=? WHERE update_id=? AND claim_token=?`, now, updateId, claimToken);
   return { ok: true };
 }

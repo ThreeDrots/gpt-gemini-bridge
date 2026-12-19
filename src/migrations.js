@@ -441,5 +441,13 @@ export const MIGRATIONS = [
       if (!cols.includes('claimed_at')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN claimed_at INTEGER;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (17, 'v17_webhook_claim_lease', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookLeaseMs: 60000 }), migrationNow);
     }
+  },
+  {
+    version: 18,
+    apply(sql, migrationNow) {
+      const cols = sql.exec(`PRAGMA table_info(pub_webhook_updates)`).toArray().map(r => r.name);
+      if (!cols.includes('claim_token')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN claim_token TEXT;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (18, 'v18_webhook_fencing', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookFencing: true }), migrationNow);
+    }
   }
 ];
