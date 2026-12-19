@@ -67,7 +67,8 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
   } else if (resource === "paid") {
-    if (balance(sql, ownerId, "photo_credits").available < 1) return { error: "insufficient_resource", status: 409 };
+    if (balance(sql, ownerId, "photo_credits").available < 1 && balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409 };
+    if (balance(sql, ownerId, "photo_credits").available < 1) resource = "paid_referral";
   } else return { error: "resource_choice_required", status: 400, balances: getBalances(sql, ownerId, now) };
 
   const jobId = uid("job");
@@ -78,9 +79,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     sql.exec(`INSERT INTO pub_rolling_events (id, owner_user_id, resource_kind, related_type, related_id, status, reserved_at, idempotency_key, created_at)
       VALUES (?,?, 'free_generation','generation_job',?,'reserved',?,?,?)`, uid("evt"), ownerId, jobId, now, `gen:${idempotencyKey}`, now);
   } else {
-    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind='photo_credits' AND available>0`, now, ownerId);
+    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>0`, now, ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits");
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,'photo_credits','reserve',-1,'generation_job',?,?,?)`, uid("led"), ownerId, jobId, `gen-reserve:${jobId}`, now);
+      VALUES (?,?,?,'reserve',-1,'generation_job',?,?,?)`, uid("led"), ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits", jobId, `gen-reserve:${jobId}`, now);
   }
   return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
 }
@@ -129,9 +130,9 @@ function releaseReserve(sql, job, now) {
   if (job.resource_kind === "free_rolling") {
     sql.exec(`UPDATE pub_rolling_events SET status='released', released_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`, now, job.id);
   } else {
-    sql.exec(`UPDATE pub_balances SET available=available+1, reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind='photo_credits' AND reserved>0`, now, job.owner_user_id);
+    sql.exec(`UPDATE pub_balances SET available=available+1, reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>0`, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits");
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,'photo_credits','refund',1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.id, `gen-refund:${job.id}`, now);
+      VALUES (?,?,?,'refund',1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", job.id, `gen-refund:${job.id}`, now);
   }
 }
 function consumeReserve(sql, job, now) {
@@ -139,9 +140,9 @@ function consumeReserve(sql, job, now) {
     sql.exec(`UPDATE pub_rolling_events SET status='consumed', consumed_at=?, returns_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`,
       now, now + ROLLING_WINDOW_MS, job.id);
   } else {
-    sql.exec(`UPDATE pub_balances SET reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind='photo_credits' AND reserved>0`, now, job.owner_user_id);
+    sql.exec(`UPDATE pub_balances SET reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>0`, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits");
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,'photo_credits','consume',-1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.id, `gen-consume:${job.id}`, now);
+      VALUES (?,?,?,'consume',-1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", job.id, `gen-consume:${job.id}`, now);
   }
 }
 
