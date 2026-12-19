@@ -147,6 +147,8 @@ function consumeReserve(sql, job, now) {
 }
 
 export function galleryAssets(sql, ownerId, jobId = null) {
+  const stale = all(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND status IN ('unknown','running','queued') AND created_at < ?`, ownerId, Date.now() - 3*60*1000);
+  for (const job of stale) { releaseReserve(sql, job, Date.now()); sql.exec(`UPDATE pub_generation_jobs SET status='failed_definite', error_code='stale_refunded', finished_at=? WHERE id=?`, Date.now(), job.id); }
   const rows = jobId
     ? all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND generation_job_id=? AND status='available' ORDER BY created_at`, ownerId, jobId)
     : all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND status='available' ORDER BY created_at DESC LIMIT 100`, ownerId);
