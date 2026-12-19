@@ -34,6 +34,7 @@ export async function handlePublicWebhook(request, env) {
   let update; try { update = await request.json(); } catch { return json({ ok: false, error: "INVALID_JSON" }, 400); }
   if (!Number.isInteger(update.update_id)) return json({ ok: false, error: "INVALID_UPDATE" }, 400);
   const dedup = await publicCall(env, "markWebhookUpdate", { updateId: update.update_id }).catch(() => null);
+  if (!dedup) return json({ ok: false, error: "DEDUP_UNAVAILABLE" }, 503);
   if (dedup?.duplicate) return dedup.processing ? json({ ok: false, error: "PROCESSING" }, 409) : json({ ok: true, duplicate: true });
 
   if (update.pre_checkout_query) {
