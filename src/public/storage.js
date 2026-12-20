@@ -9,16 +9,23 @@
 // always stored separately and sealed until HD unlock.
 import { signatureOverlayPlan, compositeSignature } from "./signature.js";
 
-export async function storeGenerationOutput({ env = {}, jobId, ownerId, outputUrl, kind, botUsername, fetchImpl = globalThis.fetch }) {
+export async function storeGenerationOutput({ env = {}, jobId, ownerId, outputUrl, outputBytes = null, contentType: bytesContentType = null, kind, botUsername, fetchImpl = globalThis.fetch }) {
   const bucket = env.PUBLIC_R2;
   if (!bucket || typeof bucket.put !== "function") {
+    if (outputBytes) return { cleanUrl: null, signedUrl: null, storageProvider: "r2_missing", signatureStatus: kind === "free_signed" ? "overlay_plan_only" : null };
     return { cleanUrl: outputUrl, signedUrl: outputUrl, storageProvider: "provider_url", signatureStatus: kind === "free_signed" ? "overlay_plan_only" : null };
   }
   try {
-    const res = await fetchImpl(outputUrl);
-    if (!res.ok) throw new Error(`fetch ${res.status}`);
-    const bytes = await res.arrayBuffer();
-    const contentType = res.headers?.get?.("content-type") || "image/jpeg";
+    let bytes, contentType;
+    if (outputBytes) {
+      bytes = outputBytes;
+      contentType = bytesContentType || "image/jpeg";
+    } else {
+      const res = await fetchImpl(outputUrl);
+      if (!res.ok) throw new Error(`fetch ${res.status}`);
+      bytes = await res.arrayBuffer();
+      contentType = res.headers?.get?.("content-type") || "image/jpeg";
+    }
     const ext = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : "jpg";
     const cleanKey = `pub/${ownerId}/${jobId}/clean.${ext}`;
     await bucket.put(cleanKey, bytes, { httpMetadata: { contentType } });

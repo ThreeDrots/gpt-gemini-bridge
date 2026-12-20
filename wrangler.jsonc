@@ -17,6 +17,7 @@
     }
   ],
   "r2_buckets": [{ "binding": "PUBLIC_R2", "bucket_name": "photo-generator-dr" }],
+  "ai": { "binding": "AI" },
   "vars": {
     "PUBLIC_BOT_USERNAME": "PhotoDrotsBot",
     "QWEN_BASE_URL": "https://ws-po5et5aj914qtvlz.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",

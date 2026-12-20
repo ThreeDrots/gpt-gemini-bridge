@@ -3,6 +3,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js";
 import { shouldFallback, generateWithFallback } from "../src/public/replicate.js";
 import * as pub from "../src/public/store.js";
+import { isBoss, runFluxFree } from "../src/public/flux.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -118,5 +119,30 @@ describe("public generator slice 1", () => {
       fetchImpl: async () => { calls++; throw new Error("timeout"); },
     });
     expect(timeout.outcome).toBe("unknown"); expect(calls).toBe(1);
+  });
+
+  it("boss flag: unlimited free and paid, no reserve consumed", async () => {
+    expect(isBoss({ BOSS_TELEGRAM_IDS: "111, 222" }, 222)).toBe(true);
+    expect(isBoss({ BOSS_TELEGRAM_IDS: "111" }, 222)).toBe(false);
+    expect(isBoss({}, 111)).toBe(false);
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2001, T0);
+      for (let i = 0; i < 5; i++) {
+        const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "boss" + i, requestHash: "h", isBoss: true, now: T0 });
+        expect(a.error).toBeUndefined(); expect(a.job.kind).toBe("free_signed"); expect(a.job.resource_kind).toBe("boss");
+      }
+      const paid = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "bosspaid", requestHash: "h", isBoss: true, now: T0 });
+      expect(paid.error).toBeUndefined(); expect(paid.job.kind).toBe("paid_clean");
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+    });
+  });
+
+  it("flux free: success bytes, failure is definite (refund, no paid switch)", async () => {
+    const ok = await runFluxFree({ env: { AI: { run: async () => ({ image: btoa("jpegbytes") }) } }, prompt: "cat" });
+    expect(ok.outcome).toBe("success"); expect(ok.outputBytes.length).toBe(9);
+    const fail = await runFluxFree({ env: { AI: { run: async () => { throw new Error("quota exceeded"); } } }, prompt: "cat" });
+    expect(fail.outcome).toBe("definite_failure");
+    const missing = await runFluxFree({ env: {}, prompt: "cat" });
+    expect(missing.outcome).toBe("definite_failure");
   });
 });

@@ -57,11 +57,21 @@ export function getBalances(sql, ownerId, now = Date.now()) {
 
 // Reserve one generation. resource: free_rolling | paid. Idempotent by
 // (owner, idempotency_key); same key + other hash = conflict.
-export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, now = Date.now() }) {
+export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, isBoss = false, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
     return { ok: true, job: existing, cached: true };
+  }
+  // Boss flag (server-side allowlist): unlimited, no reserve rows.
+  // kind still follows the requested resource; resource_kind='boss'
+  // makes release/consume no-ops.
+  if (isBoss && (resource === "free_rolling" || resource === "paid")) {
+    const jobId = uid("job");
+    sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind)
+      VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?)`,
+      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none");
+    return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
   }
   if (resource === "free_rolling") {
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
@@ -127,6 +137,7 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId), assets: galleryAssets(sql, job.owner_user_id, jobId) };
 }
 function releaseReserve(sql, job, now) {
+  if (job.resource_kind === "boss") return;
   if (job.resource_kind === "free_rolling") {
     sql.exec(`UPDATE pub_rolling_events SET status='released', released_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`, now, job.id);
   } else {
@@ -136,6 +147,7 @@ function releaseReserve(sql, job, now) {
   }
 }
 function consumeReserve(sql, job, now) {
+  if (job.resource_kind === "boss") return;
   if (job.resource_kind === "free_rolling") {
     sql.exec(`UPDATE pub_rolling_events SET status='consumed', consumed_at=?, returns_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`,
       now, now + ROLLING_WINDOW_MS, job.id);
