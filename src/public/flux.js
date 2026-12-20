@@ -27,7 +27,9 @@ function shrinkInput(bytes) {
   if (w < 512 && h < 512) return { bytes, mime: "image/jpeg" };
   const scale = 500 / Math.max(w, h);
   const small = resize(img, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), SamplingFilter.Lanczos3);
-  return { bytes: small.get_bytes_jpeg(90), mime: "image/jpeg" };
+  const out = small.get_bytes_jpeg(90);
+  try { small.free(); img.free(); } catch { /* best effort */ }
+  return { bytes: out, mime: "image/jpeg" };
 }
 
 export async function runFluxFree({ env = {}, prompt, imageDataUrl = null }) {

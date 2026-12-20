@@ -99,12 +99,19 @@ export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = 
   if (!claim.claimed) return claim;
   const job = claim.job;
   // Free tier runs on Cloudflare FLUX; paid stays on Replicate primary.
-  const result = job.kind === "free_signed"
-    ? await runFluxFree({ env, prompt: prompt || job.prompt_snapshot, imageDataUrl: imageDataUrl || null })
-    : await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || null });
-  let stored = {};
-  if (result.outcome === "success") {
-    stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl || null, outputBytes: result.outputBytes || null, contentType: result.contentType || null, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
+  // Any unexpected throw (photon/AI/storage) must land in the journal as
+  // a coded definite failure, never leave the job hanging in "running".
+  let result, stored = {};
+  try {
+    result = job.kind === "free_signed"
+      ? await runFluxFree({ env, prompt: prompt || job.prompt_snapshot, imageDataUrl: imageDataUrl || null })
+      : await generateWithFallback({ env, prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || null });
+    if (result.outcome === "success") {
+      stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl || null, outputBytes: result.outputBytes || null, contentType: result.contentType || null, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
+    }
+  } catch {
+    result = { outcome: "definite_failure", errorCode: "PROCESSING_FAILED", model: job.kind === "free_signed" ? "flux" : null };
+    stored = {};
   }
   return publicCall(env, "finishGeneration", {
     jobId, claimToken, outcome: result.outcome, outputUrl: stored.cleanUrl || result.outputUrl || null,
@@ -174,7 +181,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
       const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, isBoss: boss, bossPaidDailyLimit });
       if (!created.cached) {
-        const run = processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl });
+        const run = (async () => { await new Promise(r => setTimeout(r, 100)); return processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl }); })();
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
       const { balances } = await publicCall(env, "balances", { ownerId });

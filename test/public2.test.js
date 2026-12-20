@@ -6,7 +6,7 @@ import { validateUpload } from "../src/public/upload.js";
 import { storeGenerationOutput } from "../src/public/storage.js";
 import { assistantAvailable, askAssistant } from "../src/public/assistant.js";
 import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
-import { handlePublicApi } from "../src/public/routes.js";
+import { handlePublicApi, processGenerationJob } from "../src/public/routes.js";
 import { signInitDataForTest } from "../src/public/init-data.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
@@ -31,6 +31,11 @@ describe("public generator slice 2", () => {
       expect(await page.text()).toContain("Фото генератор");
     }
     expect(appHtml()).toContain("/public/api");
+    // Failed-to-fetch hardening: client downscale, honest unknown status.
+    expect(html).toContain("shrinkPhoto");
+    expect(html).toContain("1024/Math.max");
+    expect(html).toContain("результат неизвестен");
+    expect(html).not.toContain("Не получилось, ресурс не списан");
     expect(legalHtml("privacy")).toContain("Replicate");
   });
 
@@ -161,5 +166,20 @@ describe("public generator slice 2", () => {
       expect(jobs).toBe(0);
       expect(pub.getBalances(sql, u.id).free_generations.available).toBe(2);
     });
+  });
+
+  it("processing crash lands in journal as coded definite failure, refunded", async () => {
+    const jobId = await inTx((sql) => {
+      const u = pub.ensureUser(sql, 3002, Date.now());
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "crash1", requestHash: "h", hasInput: true, inputBytes: 1000, now: Date.now() });
+      return a.job.id;
+    });
+    // AI returns invalid base64: atob throws outside runFluxFree's own
+    // try/catch; processGenerationJob must journal PROCESSING_FAILED.
+    const crashEnv = { ...env, AI: { run: async () => ({ image: "!!!" }) } };
+    const done = await processGenerationJob(crashEnv, jobId, { prompt: "x", imageDataUrl: null });
+    expect(done.job.status).toBe("failed_definite");
+    expect(done.job.error_code).toBe("PROCESSING_FAILED");
+    expect(done.refunded).toBe(true);
   });
 });
