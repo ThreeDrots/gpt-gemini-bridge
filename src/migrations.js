@@ -449,5 +449,14 @@ export const MIGRATIONS = [
       if (!cols.includes('claim_token')) sql.exec(`ALTER TABLE pub_webhook_updates ADD COLUMN claim_token TEXT;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (18, 'v18_webhook_fencing', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ webhookFencing: true }), migrationNow);
     }
+  },
+  {
+    version: 19,
+    apply(sql, migrationNow) {
+      // Global free FLUX neuron pool (UTC day) + per-job reservations.
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_free_pool (day TEXT NOT NULL PRIMARY KEY, neurons_reserved INTEGER NOT NULL DEFAULT 0 CHECK(neurons_reserved>=0));`);
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_free_pool_reservations (job_id TEXT NOT NULL PRIMARY KEY, day TEXT NOT NULL, neurons INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('reserved','consumed','released')), created_at INTEGER NOT NULL);`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (19, 'v19_free_pool_counter', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ freePoolNeuronsPerDay: 10000, neuronsPerGeneration: 31 }), migrationNow);
+    }
   }
 ];

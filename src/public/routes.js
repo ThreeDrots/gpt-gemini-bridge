@@ -4,7 +4,8 @@ import { publicCall } from "../../coordinator/client.js";
 import { verifyInitData } from "./init-data.js";
 import { generateWithFallback } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
-import { PACKAGES } from "./tariffs.js";
+import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT } from "./tariffs.js";
+import { freeRecipePrompt } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant } from "./assistant.js";
@@ -128,14 +129,14 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
     if (verified.startParam) await publicCall(env, "creditReferral", { invitedTelegramId: verified.telegramUserId, referralCode: verified.startParam }).catch(() => null);
     const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
-    return json({ ok: true, user: data.user, balances: data.balances, server_time: Date.now() });
+    return json({ ok: true, user: data.user, balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
   }
   const session = await sessionUser(request, env);
   if (session.error) return json({ ok: false, error_code: session.error }, session.status);
   const ownerId = session.user.id;
   try {
     if (path === "/stats") return json({ ok: true, ...(await publicCall(env, "stats", {})) });
-    if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances });
+    if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances, is_boss: isBoss(env, session.verified.telegramUserId) });
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);
     if (photo && request.method === "GET") {
@@ -151,14 +152,23 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (path === "/generations" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
-      if (!idempotencyKey || typeof body.prompt !== "string" || !body.prompt.trim()) return json({ ok: false, error_code: "validation_error" }, 400);
+      const boss = isBoss(env, session.verified.telegramUserId);
+      // Free FLUX: server presets only, client prompt ignored (boss trusted).
+      let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+      if (body.resource === "free_rolling" && !boss) {
+        const preset = freeRecipePrompt(body.recipeId);
+        if (!preset) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
+        prompt = preset;
+      }
+      if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       const upload = validateUpload(body.imageDataUrl);
       if (!upload.ok) return json({ ok: false, error_code: upload.error }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
-      const requestHash = await sha256(JSON.stringify({ prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt: body.prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), isBoss: isBoss(env, session.verified.telegramUserId) });
+      const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
+      const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), isBoss: boss, bossPaidDailyLimit });
       if (!created.cached) {
-        const run = processGenerationJob(env, created.job.id, { prompt: body.prompt, imageDataUrl: upload.dataUrl });
+        const run = processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl });
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
       const { balances } = await publicCall(env, "balances", { ownerId });

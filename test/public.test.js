@@ -4,6 +4,7 @@ import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js"
 import { shouldFallback, generateWithFallback } from "../src/public/replicate.js";
 import * as pub from "../src/public/store.js";
 import { isBoss, runFluxFree } from "../src/public/flux.js";
+import { freeRecipePrompt } from "../src/public/recipes.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -134,6 +135,46 @@ describe("public generator slice 1", () => {
       const paid = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "bosspaid", requestHash: "h", isBoss: true, now: T0 });
       expect(paid.error).toBeUndefined(); expect(paid.job.kind).toBe("paid_clean");
       expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+    });
+  });
+
+  it("free presets: server prompt only, unknown recipe rejected", async () => {
+    expect(freeRecipePrompt("fireplace")).toContain("fireplace");
+    expect(freeRecipePrompt("undress")).toBeNull();
+    expect(freeRecipePrompt(null)).toBeNull();
+    expect(freeRecipePrompt("evil_custom")).toBeNull();
+  });
+
+  it("boss paid daily cap, free unlimited", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2002, T0);
+      for (let i = 0; i < 2; i++) {
+        const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "cap" + i, requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
+        expect(a.error).toBeUndefined();
+      }
+      const third = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "cap2", requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
+      expect(third.error).toBe("boss_paid_daily_limit");
+      const free = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "capfree", requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
+      expect(free.error).toBeUndefined();
+    });
+  });
+
+  it("free pool exhausted: honest error, failure releases reserve", async () => {
+    const day = T0 + 5 * 24 * 3600 * 1000;
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2003, day);
+      const dayStr = new Date(day).toISOString().slice(0, 10);
+      sql.exec(`INSERT INTO pub_free_pool (day, neurons_reserved) VALUES (?,9980) ON CONFLICT(day) DO UPDATE SET neurons_reserved=9980`, dayStr);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "pool1", requestHash: "h", now: day });
+      expect(a.error).toBe("free_pool_exhausted");
+      sql.exec(`UPDATE pub_free_pool SET neurons_reserved=9969 WHERE day=?`, dayStr);
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "pool2", requestHash: "h", now: day });
+      expect(b.error).toBeUndefined();
+      const claim = pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "ct1", now: day });
+      expect(claim.claimed).toBe(true);
+      pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "ct1", outcome: "definite_failure", errorCode: "FLUX_FAILED", botUsername: "PhotoDrotsBot", now: day });
+      const row = sql.exec(`SELECT neurons_reserved FROM pub_free_pool WHERE day=?`, dayStr).toArray()[0];
+      expect(row.neurons_reserved).toBe(9969);
     });
   });
 

@@ -2,6 +2,10 @@
 export const FREE_GENERATIONS_LIMIT = 2;
 export const FREE_ASSISTANT_LIMIT = 10;
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Cloudflare Workers AI free pool: 10,000 neurons/day (UTC), ~31 per 512px.
+export const FREE_POOL_NEURONS_PER_DAY = 10000;
+export const FREE_GENERATION_NEURONS = 31;
+export const BOSS_PAID_DAILY_LIMIT_DEFAULT = 50;
 export const PACKAGES = {
   stars_10: { code: "stars_10", stars: 10, photoCredits: 1, assistantMessages: 0 },
   stars_100: { code: "stars_100", stars: 100, photoCredits: 12, assistantMessages: 100 },
