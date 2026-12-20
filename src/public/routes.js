@@ -5,7 +5,7 @@ import { verifyInitData } from "./init-data.js";
 import { generateWithFallback } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
 import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT } from "./tariffs.js";
-import { freeRecipePrompt } from "./recipes.js";
+import { freeRecipePrompt, IDENTITY_PROMPT } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant } from "./assistant.js";
@@ -153,12 +153,15 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
       const boss = isBoss(env, session.verified.telegramUserId);
-      // Free FLUX: server presets only, client prompt ignored (boss trusted).
+      // Free FLUX: server presets only, client prompt ignored. Boss may
+      // use a custom prompt, but a chosen card still uses the server
+      // preset, and identity is prepended server-side either way.
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-      if (body.resource === "free_rolling" && !boss) {
+      if (body.resource === "free_rolling") {
         const preset = freeRecipePrompt(body.recipeId);
-        if (!preset) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
-        prompt = preset;
+        if (preset) prompt = preset;
+        else if (!boss) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
+        else if (prompt && body.imageDataUrl && !prompt.startsWith(IDENTITY_PROMPT)) prompt = IDENTITY_PROMPT + prompt;
       }
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       const upload = validateUpload(body.imageDataUrl);

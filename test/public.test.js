@@ -4,7 +4,7 @@ import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js"
 import { shouldFallback, generateWithFallback } from "../src/public/replicate.js";
 import * as pub from "../src/public/store.js";
 import { isBoss, runFluxFree } from "../src/public/flux.js";
-import { freeRecipePrompt } from "../src/public/recipes.js";
+import { freeRecipePrompt, FREE_RECIPES, IDENTITY_PROMPT } from "../src/public/recipes.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -143,6 +143,17 @@ describe("public generator slice 1", () => {
     expect(freeRecipePrompt("undress")).toBeNull();
     expect(freeRecipePrompt(null)).toBeNull();
     expect(freeRecipePrompt("evil_custom")).toBeNull();
+  });
+
+  it("free presets: identity locked server-side, outfits gender-neutral", async () => {
+    const ids = Object.keys(FREE_RECIPES);
+    expect(ids).toHaveLength(12);
+    for (const id of ids) {
+      const prompt = freeRecipePrompt(id);
+      expect(prompt.startsWith(IDENTITY_PROMPT)).toBe(true);
+      expect(prompt).toContain("same face, same gender, same age");
+      expect(prompt.toLowerCase()).not.toMatch(/dress|skirt|swimsuit|leggings|woman|girl/);
+    }
   });
 
   it("boss paid daily cap, free unlimited", async () => {
