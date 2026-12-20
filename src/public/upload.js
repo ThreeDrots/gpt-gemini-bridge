@@ -15,5 +15,15 @@ export function validateUpload(imageDataUrl) {
   const bytes = Math.floor(b64.length * 3 / 4);
   if (bytes < 1024) return { ok: false, error: "upload_too_small" };
   if (bytes > MAX_BYTES) return { ok: false, error: "upload_too_large" };
+  // Corrupt/truncated payloads (e.g. lost in Telegram Web) must fail here,
+  // before any resource is reserved, not generate a random person.
+  let head;
+  try { head = atob(b64.slice(0, 32)); } catch { return { ok: false, error: "upload_invalid" }; }
+  const sig = [...head].map(c => c.charCodeAt(0));
+  const magicOk =
+    (mime === "image/jpeg" && sig[0] === 0xff && sig[1] === 0xd8) ||
+    (mime === "image/png" && sig[0] === 0x89 && sig[1] === 0x50 && sig[2] === 0x4e && sig[3] === 0x47) ||
+    (mime === "image/webp" && head.slice(0, 4) === "RIFF" && head.slice(8, 12) === "WEBP");
+  if (!magicOk) return { ok: false, error: "upload_invalid" };
   return { ok: true, dataUrl: `data:${mime};base64,${b64}`, bytes, mime };
 }

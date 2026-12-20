@@ -165,11 +165,14 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       }
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       const upload = validateUpload(body.imageDataUrl);
-      if (!upload.ok) return json({ ok: false, error_code: upload.error }, 400);
+      if (!upload.ok) return json({ ok: false, error_code: upload.error, message: "Фото не дошло или повреждено. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      // Client says a photo was chosen but nothing arrived (Telegram Web
+      // loss): honest error before reserving, never a random person.
+      if (body.hasPhoto && !upload.dataUrl) return json({ ok: false, error_code: "upload_missing", message: "Фото выбрано, но не дошло до сервера. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, imageHash }));
       const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), isBoss: boss, bossPaidDailyLimit });
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, isBoss: boss, bossPaidDailyLimit });
       if (!created.cached) {
         const run = processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl });
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);

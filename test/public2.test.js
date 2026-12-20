@@ -6,6 +6,8 @@ import { validateUpload } from "../src/public/upload.js";
 import { storeGenerationOutput } from "../src/public/storage.js";
 import { assistantAvailable, askAssistant } from "../src/public/assistant.js";
 import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
+import { handlePublicApi } from "../src/public/routes.js";
+import { signInitDataForTest } from "../src/public/init-data.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -33,13 +35,16 @@ describe("public generator slice 2", () => {
   });
 
   it("upload validation: formats, heic, size", () => {
-    const small = "data:image/jpeg;base64," + "A".repeat(2000);
+    const small = "data:image/jpeg;base64,/9j/" + "A".repeat(2000);
     expect(validateUpload(small).ok).toBe(true);
     expect(validateUpload(null).dataUrl).toBe(null);
     expect(validateUpload("data:image/heic;base64," + "A".repeat(2000)).error).toBe("upload_heic_unsupported");
     expect(validateUpload("data:image/gif;base64," + "A".repeat(2000)).error).toBe("upload_format_unsupported");
     expect(validateUpload("not-a-data-url").ok).toBe(false);
     expect(validateUpload("data:image/png;base64,AAAA").error).toBe("upload_too_small");
+    // Corrupt payload (valid base64, wrong magic) fails before any charge.
+    expect(validateUpload("data:image/jpeg;base64," + "A".repeat(2000)).error).toBe("upload_invalid");
+    expect(validateUpload("data:image/png;base64,/9j/" + "A".repeat(2000)).error).toBe("upload_invalid");
   });
 
   it("queue claim: exactly one processor, stale reclaim, polling view", async () => {
@@ -134,5 +139,27 @@ describe("public generator slice 2", () => {
     });
     expect(broken.storageProvider).toBe("provider_url_fallback");
     expect(broken.cleanUrl).toBe("https://img/x.jpg");
+  });
+
+  it("hasPhoto but input lost: honest error, no job, no charge", async () => {
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 3001, first_name: "S" }) }, "pubtoken");
+    const testEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken" };
+    const call = (body) => handlePublicApi(new Request("https://x/public/api/generations", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify(body),
+    }), testEnv, new URL("https://x/public/api/generations"), null);
+    const lost = await call({ recipeId: "street_fashion", resource: "free_rolling", imageDataUrl: null, hasPhoto: true });
+    expect(lost.status).toBe(400);
+    expect((await lost.json()).error_code).toBe("upload_missing");
+    const corrupt = await call({ recipeId: "street_fashion", resource: "free_rolling", imageDataUrl: "data:image/jpeg;base64," + "A".repeat(2000), hasPhoto: true });
+    expect(corrupt.status).toBe(400);
+    expect((await corrupt.json()).error_code).toBe("upload_invalid");
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 3001, Date.now());
+      const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
+      expect(jobs).toBe(0);
+      expect(pub.getBalances(sql, u.id).free_generations.available).toBe(2);
+    });
   });
 });

@@ -458,5 +458,19 @@ export const MIGRATIONS = [
       sql.exec(`CREATE TABLE IF NOT EXISTS pub_free_pool_reservations (job_id TEXT NOT NULL PRIMARY KEY, day TEXT NOT NULL, neurons INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('reserved','consumed','released')), created_at INTEGER NOT NULL);`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (19, 'v19_free_pool_counter', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ freePoolNeuronsPerDay: 10000, neuronsPerGeneration: 31 }), migrationNow);
     }
+  },
+  {
+    version: 20,
+    apply(sql, migrationNow) {
+      // Generation journal: prove the input photo reached the backend.
+      // input_kind/prompt_snapshot/recipe_id already exist; add size+hash.
+      const addCol = (col, def) => {
+        const cols = sql.exec(`PRAGMA table_info(pub_generation_jobs)`).toArray().map(r => r.name);
+        if (!cols.includes(col)) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN ${col} ${def};`);
+      };
+      addCol('input_bytes', 'INTEGER');
+      addCol('input_hash', 'TEXT');
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (20, 'v20_generation_input_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ inputBytes: true, inputHash: true }), migrationNow);
+    }
   }
 ];

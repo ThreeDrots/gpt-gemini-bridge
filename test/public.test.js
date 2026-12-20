@@ -197,4 +197,23 @@ describe("public generator slice 1", () => {
     const missing = await runFluxFree({ env: {}, prompt: "cat" });
     expect(missing.outcome).toBe("definite_failure");
   });
+
+  it("journal: input flag/bytes/hash, recipe and actual prompt with identity", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2004, T0);
+      const prompt = freeRecipePrompt("street_fashion");
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "street_fashion", resource: "free_rolling", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
+      expect(a.error).toBeUndefined();
+      expect(a.job.input_kind).toBe("photo");
+      expect(a.job.input_bytes).toBe(123456);
+      expect(a.job.input_hash).toBe("abc123");
+      expect(a.job.recipe_id).toBe("street_fashion");
+      expect(a.job.prompt_snapshot).toBe(prompt);
+      expect(a.job.prompt_snapshot.startsWith(IDENTITY_PROMPT)).toBe(true);
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "j2", requestHash: "h", now: T0 });
+      expect(b.job.input_kind).toBe("none");
+      expect(b.job.input_bytes).toBeNull();
+      expect(b.job.input_hash).toBeNull();
+    });
+  });
 });
