@@ -41,6 +41,14 @@ describe("public generator slice 2", () => {
     expect(html).toContain("(можно создать пару из двух фото только в pruna max 1216×1632)");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
+    // Caption rule: every pair card gets it via the pair flag, ordinary cards do not
+    expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["couple"]);
+    expect(RECIPES.filter(r => !r.pair)).toHaveLength(20);
+    expect(html).toContain("r.pair?");
+    expect(html).not.toContain('r.id==="couple"');
+    // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
+    expect(html).toContain('id="pairConsentWrap" style="display:none;');
+    expect(html).toContain('photo2DataUrl||(selectedRecipe&&selectedRecipe.pair)');
     expect(html).toContain("Пара из двух фото — только Pruna max");
     expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=3");
