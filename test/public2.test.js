@@ -28,8 +28,15 @@ describe("public generator slice 2", () => {
     // Heads fully in frame on the 4:3 main grid: per-card object-position
     expect(html).toContain('object-position:center ');
     expect(RECIPES.filter(r => r.section === "main").map(r => r.pos)).toEqual([10,0,0,38,42,10,0,0,0]);
-    expect(html).toContain("Второе фото для пары");
-    expect(html).toContain("с его согласия");
+    expect(html).toContain("⬆ Твоё фото");
+    expect(html).toContain("⬆ Фото партнёра");
+    expect(html).toContain("Подтверждаю: оба человека совершеннолетние, и у меня есть разрешение использовать оба фото.");
+    expect(html).toContain("pairConsent");
+    expect(html).toContain("Создать пару");
+    // Selena order: two windows, checkbox, quality, button
+    expect(html.indexOf("⬆ Фото партнёра")).toBeLessThan(html.indexOf("pairConsentWrap"));
+    expect(html.indexOf("pairConsentWrap")).toBeLessThan(html.indexOf('id="resource"'));
+    expect(html.indexOf('id="resource"')).toBeLessThan(html.indexOf('id="generate"'));
     expect(html).toContain("secondImageDataUrl");
     expect(html).toContain("(можно создать пару из двух фото только в pruna max 1216×1632)");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
@@ -60,7 +67,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Пример образа. Твоё лицо сохраняется");
     expect(html).toContain("lookCaption");
     expect(html).toContain("Опиши образ или выбери рецепт выше");
-    expect(html.indexOf("Опиши образ или выбери рецепт выше")).toBeLessThan(html.indexOf("⬆ Выбрать фото"));
+    expect(html.indexOf("Опиши образ или выбери рецепт выше")).toBeLessThan(html.indexOf("⬆ Твоё фото"));
     expect(html).toContain("lookClose");
     expect(html).toContain("Выбрать этот образ");
     expect(html).toContain("openLook(Number(el.dataset.idx))");
@@ -266,19 +273,24 @@ describe("public generator slice 2", () => {
     expect((await lostSecond.json()).error_code).toBe("upload_missing");
     // Two photos: max only. Free and quality reject before any job,
     // boss (3005) included; one photo on free still works.
-    const pairFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    const pairFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true, pairConsent: true });
     expect(pairFree.status).toBe(400);
     expect((await pairFree.json()).error_code).toBe("two_photos_max_only");
-    const pairQuality = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    const pairQuality = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true, pairConsent: true });
     expect(pairQuality.status).toBe(400);
     expect((await pairQuality.json()).error_code).toBe("two_photos_max_only");
     const soloFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true });
     expect(soloFree.status).toBe(202);
     expect((await soloFree.json()).job.input_count).toBe(1);
-    const pair = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    // No checkbox: server rejects two photos before any job/reserve.
+    const pairNoConsent = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    expect(pairNoConsent.status).toBe(400);
+    expect((await pairNoConsent.json()).error_code).toBe("pair_consent_required");
+    const pair = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true, pairConsent: true });
     expect(pair.status).toBe(202);
     const body = await pair.json();
     expect(body.job.input_count).toBe(2);
+    expect(body.job.pair_consent_confirmed).toBe(1);
     expect(body.job.second_input_hash).toBeTruthy();
     expect(body.job.prompt_snapshot).toContain("A man remains a man and a woman remains a woman");
     expect(body.job.prompt_snapshot).toContain("Never swap their faces, genders or identities");

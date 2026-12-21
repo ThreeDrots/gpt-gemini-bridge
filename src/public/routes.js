@@ -195,12 +195,16 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       // Two photos in one generation: Pruna max only (Cap, 2026-12-21).
       // Free FLUX and quality reject the second photo before any reserve,
       // boss included; one photo works on every level as before.
+      // Pair consent (Selena/Cap, 2026-12-21): two photos need the
+      // explicit adult+permission confirmation, checked server-side
+      // before any reserve. One photo needs no checkbox.
+      if (inputCount === 2 && body.pairConsent !== true) return json({ ok: false, error_code: "pair_consent_required", message: "Поставь галочку подтверждения: оба человека совершеннолетние, и у тебя есть разрешение использовать оба фото. Генерация не запущена, ресурс не списан." }, 400);
       if (inputCount === 2 && paidLevel?.level !== "max") return json({ ok: false, error_code: "two_photos_max_only", message: "Пара из двух фото — только Pruna max 1216×1632 за 13 кредитов. Выбери высокий уровень или убери второе фото. Генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const secondImageHash = second ? await sha256(second.dataUrl) : null;
-      const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount }));
+      const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount, pairConsent: inputCount === 2 }));
       const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, secondInputBytes: second?.bytes || null, secondInputHash: secondImageHash, isBoss: boss, bossPaidDailyLimit, paidLevel: paidLevel?.level || null });
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, secondInputBytes: second?.bytes || null, secondInputHash: secondImageHash, pairConsentConfirmed: inputCount === 2, isBoss: boss, bossPaidDailyLimit, paidLevel: paidLevel?.level || null });
       if (!created.cached) {
         const run = (async () => { await new Promise(r => setTimeout(r, 100)); return processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl, secondImageDataUrl: second?.dataUrl || null }); })();
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);

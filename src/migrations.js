@@ -513,5 +513,15 @@ export const MIGRATIONS = [
       sql.exec(`UPDATE pub_generation_jobs SET input_count=CASE WHEN input_kind='photo' THEN 1 ELSE 0 END WHERE input_count IS NULL`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (23, 'v23_two_photo_inputs', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ inputCount: true, secondInputBytes: true, secondInputHash: true }), migrationNow);
     }
+  },
+  {
+    version: 24,
+    apply(sql, migrationNow) {
+      // Pair consent journal: two-photo jobs record that the user
+      // confirmed both people are adults and both photos may be used.
+      const cols = sql.exec(`PRAGMA table_info(pub_generation_jobs)`).toArray().map(r => r.name);
+      if (!cols.includes('pair_consent_confirmed')) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN pair_consent_confirmed INTEGER;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (24, 'v24_pair_consent_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ pairConsentConfirmed: true }), migrationNow);
+    }
   }
 ];
