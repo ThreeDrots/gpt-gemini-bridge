@@ -24,7 +24,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
-    expect(html).toContain("/public/img/cover.jpg?v=2");
+    expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).toContain("3 бесплатно");
     expect(html).not.toContain("2 бесплатные генерации");
     expect(RECIPES).toHaveLength(21);
@@ -36,6 +36,17 @@ describe("public generator slice 2", () => {
     }
     const cover = await worker.fetch(new Request("https://x/public/img/cover.jpg"), {});
     expect(cover.status).toBe(200);
+    expect(html).toContain("aspect-ratio:3/4");
+    const coverBytes = new Uint8Array(await cover.arrayBuffer());
+    let coverW = 0, coverH = 0;
+    for (let i = 0; i < coverBytes.length - 9; i++) {
+      if (coverBytes[i] === 0xff && (coverBytes[i + 1] === 0xc0 || coverBytes[i + 1] === 0xc2)) {
+        coverH = (coverBytes[i + 5] << 8) | coverBytes[i + 6];
+        coverW = (coverBytes[i + 7] << 8) | coverBytes[i + 8];
+        break;
+      }
+    }
+    expect([coverW, coverH]).toEqual([810, 1080]);
     for (const path of ["/public/terms", "/public/privacy"]) {
       const page = await worker.fetch(new Request(`https://x${path}`), {});
       expect(page.status).toBe(200);
