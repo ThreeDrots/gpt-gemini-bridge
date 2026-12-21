@@ -25,6 +25,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
+    // Heads fully in frame on the 4:3 main grid: per-card object-position
+    expect(html).toContain('object-position:center ');
+    expect(RECIPES.filter(r => r.section === "main").map(r => r.pos)).toEqual([10,0,0,38,42,10,0,0,0]);
     expect(html).toContain("Второе фото для пары");
     expect(html).toContain("с его согласия");
     expect(html).toContain("secondImageDataUrl");
