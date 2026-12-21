@@ -28,7 +28,15 @@ describe("public generator slice 2", () => {
     // Heads fully in frame on the 4:3 main grid: per-card object-position
     expect(html).toContain('object-position:center ');
     expect(RECIPES.filter(r => r.section === "main").map(r => r.pos)).toEqual([10,0,0,38,42,10,0,0,0]);
-    expect(html).toContain("⬆ Твоё фото");
+    expect(html).toContain('id="photoSlots" class="photoSlots"');
+    expect(html).toContain('id="photoSlot"');
+    expect(html).toContain('id="photo2Slot"');
+    expect(html).toContain(".photoSlots.pair{grid-template-columns:1fr 1fr}");
+    expect(html).toContain(".photoSlots.pair .photoSlot{aspect-ratio:3/4}");
+    expect(html).toContain('id="pairEntry"');
+    expect(html).toContain("manualPair=true");
+    expect(html).not.toContain("photoPreviewWrap");
+    expect(html).not.toContain("photo2PreviewWrap");
     expect(html).toContain("⬆ Фото партнёра");
     expect(html).toContain("Подтверждаю: оба человека совершеннолетние, и у меня есть разрешение использовать оба фото.");
     expect(html).toContain("pairConsent");
@@ -50,7 +58,7 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain('r.id==="couple"');
     // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
     expect(html).toContain('id="pairConsentWrap" style="display:none;');
-    expect(html).toContain('photo2DataUrl||(selectedRecipe&&selectedRecipe.pair)');
+    expect(html).toContain('const pairMode=manualPair||!!photo2DataUrl;');
     expect(html).toContain("Пара из двух фото — только Pruna max");
     expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=3");
@@ -77,7 +85,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Пример образа. Твоё лицо сохраняется");
     expect(html).toContain("lookCaption");
     expect(html).toContain("Опиши образ или выбери рецепт выше");
-    expect(html.indexOf("Опиши образ или выбери рецепт выше")).toBeLessThan(html.indexOf("⬆ Твоё фото"));
+    expect(html.indexOf("Опиши образ или выбери рецепт выше")).toBeLessThan(html.indexOf('id="photoSlots"'));
     expect(html).toContain("lookClose");
     expect(html).toContain("Выбрать этот образ");
     expect(html).toContain("openLook(Number(el.dataset.idx))");
