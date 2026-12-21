@@ -41,6 +41,26 @@ export const TWO_PHOTO_IDENTITY_PROMPT =
 export const COUPLE_TWO_PHOTO_SCENE =
   "the two of them together as a romantic couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic";
 
+// Max-only pair look (Selena soft version, Cap 2026-12-21): lingerie
+// scene passed Pruna max with safety filters on; free FLUX and quality
+// reject this recipe server-side. Prompt mirrors the passed max test,
+// with the input person kept unchanged and genders locked.
+export const MAX_ONLY_RECIPES = {
+  romantic_evening:
+    "Exactly two adult people in the frame, no more and no fewer: the woman in black lace lingerie and stockings sitting on a bed in a luxury hotel room at night, smiling with eyes closed, and the man in a white shirt sitting behind her, embracing her waist and kissing her cheek, candles and red roses beside the bed, warm lamp light, photorealistic",
+};
+export function isMaxOnlyRecipe(recipeId) {
+  return Boolean(recipeId && MAX_ONLY_RECIPES[recipeId]);
+}
+export function maxRecipePrompt(recipeId, inputCount = 1) {
+  const scene = MAX_ONLY_RECIPES[recipeId];
+  if (!scene) return null;
+  if (inputCount >= 2) return TWO_PHOTO_IDENTITY_PROMPT + scene;
+  if (inputCount === 1)
+    return IDENTITY_PROMPT + "standing together with one invented adult romantic partner beside them, " + scene;
+  return scene;
+}
+
 export function freeRecipePrompt(recipeId, inputCount = 1) {
   const preset = FREE_RECIPES[recipeId];
   if (!preset) return null;
@@ -52,6 +72,7 @@ export function freeRecipePrompt(recipeId, inputCount = 1) {
 // client prompt cannot drop it. The couple card swaps its invented
 // partner for the real second person.
 export function twoPhotoPrompt(prompt, recipeId = null) {
+  if (isMaxOnlyRecipe(recipeId)) return maxRecipePrompt(recipeId, 2);
   if (recipeId === "couple") return TWO_PHOTO_IDENTITY_PROMPT + COUPLE_TWO_PHOTO_SCENE;
   const text = String(prompt || "").trim();
   return text.startsWith(TWO_PHOTO_IDENTITY_PROMPT) ? text : TWO_PHOTO_IDENTITY_PROMPT + text;

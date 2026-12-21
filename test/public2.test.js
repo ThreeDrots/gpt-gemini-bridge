@@ -42,7 +42,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
     // Caption rule: every pair card gets it via the pair flag, ordinary cards do not
-    expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["couple"]);
+    expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["romantic_evening","couple"]);
+    expect(RECIPES.filter(r => r.section === "catalog")[0].id).toBe("romantic_evening");
+    expect(RECIPES.find(r => r.id === "romantic_evening").maxOnly).toBe(true);
     expect(RECIPES.filter(r => !r.pair)).toHaveLength(20);
     expect(html).toContain("r.pair?");
     expect(html).not.toContain('r.id==="couple"');
@@ -58,7 +60,7 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("paidOnly");
     expect(html).not.toContain("только платный");
     expect(html).not.toContain("2 бесплатные генерации");
-    expect(RECIPES).toHaveLength(21);
+    expect(RECIPES).toHaveLength(22);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
     for (const r of RECIPES) {
       const img = await worker.fetch(new Request("https://x" + r.img), {});
@@ -303,10 +305,23 @@ describe("public generator slice 2", () => {
     expect(body.job.prompt_snapshot).toContain("A man remains a man and a woman remains a woman");
     expect(body.job.prompt_snapshot).toContain("Never swap their faces, genders or identities");
     expect(body.job.prompt_snapshot).not.toContain("invented");
+    // Romantic evening (Selena soft pair look): max only, even one photo.
+    const romanticFree = await call({ recipeId: "romantic_evening", resource: "free_rolling", imageDataUrl: man, hasPhoto: true });
+    expect(romanticFree.status).toBe(400);
+    expect((await romanticFree.json()).error_code).toBe("recipe_max_only");
+    const romanticQuality = await call({ recipeId: "romantic_evening", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true });
+    expect(romanticQuality.status).toBe(400);
+    expect((await romanticQuality.json()).error_code).toBe("recipe_max_only");
+    const romanticMax = await call({ recipeId: "romantic_evening", resource: "paid", paidLevel: "max", prompt: "client text", imageDataUrl: man, hasPhoto: true });
+    expect(romanticMax.status).toBe(202);
+    const romanticBody = await romanticMax.json();
+    expect(romanticBody.job.prompt_snapshot).toContain("black lace lingerie and stockings");
+    expect(romanticBody.job.prompt_snapshot).toContain("same face, same gender");
+    expect(romanticBody.job.prompt_snapshot).not.toContain("client text");
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 3005, Date.now());
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
-      expect(jobs).toBe(2); // solo free + pair max; rejects created none
+      expect(jobs).toBe(3); // solo free + pair max + romantic max; rejects created none
     });
   });
 });

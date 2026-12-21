@@ -5,7 +5,7 @@ import { verifyInitData } from "./init-data.js";
 import { generatePaid } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
 import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
-import { freeRecipePrompt, IDENTITY_PROMPT, TWO_PHOTO_IDENTITY_PROMPT, twoPhotoPrompt } from "./recipes.js";
+import { freeRecipePrompt, IDENTITY_PROMPT, TWO_PHOTO_IDENTITY_PROMPT, twoPhotoPrompt, isMaxOnlyRecipe, maxRecipePrompt } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant } from "./assistant.js";
@@ -179,6 +179,11 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const inputCount = uploads.length;
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
+      const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
+      if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Pruna max." }, 400);
+      // Max-only looks (romantic evening): free and quality reject
+      // before any reserve, boss included.
+      if (isMaxOnlyRecipe(body.recipeId) && paidLevel?.level !== "max") return json({ ok: false, error_code: "recipe_max_only", message: "Этот образ — только Pruna max 1216×1632 за 13 кредитов. Выбери высокий уровень. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       if (body.resource === "free_rolling") {
         const preset = freeRecipePrompt(body.recipeId, inputCount);
@@ -186,12 +191,12 @@ export async function handlePublicApi(request, env, url, ctx = null) {
         else if (!boss) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
         else if (prompt && inputCount === 2 && !prompt.startsWith(TWO_PHOTO_IDENTITY_PROMPT)) prompt = TWO_PHOTO_IDENTITY_PROMPT + prompt;
         else if (prompt && inputCount === 1 && !prompt.startsWith(IDENTITY_PROMPT)) prompt = IDENTITY_PROMPT + prompt;
+      } else if (body.resource === "paid" && isMaxOnlyRecipe(body.recipeId)) {
+        prompt = maxRecipePrompt(body.recipeId, inputCount);
       } else if (body.resource === "paid" && inputCount === 2) {
         prompt = twoPhotoPrompt(prompt, body.recipeId || null);
       }
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
-      const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
-      if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Pruna max." }, 400);
       // Two photos in one generation: Pruna max only (Cap, 2026-12-21).
       // Free FLUX and quality reject the second photo before any reserve,
       // boss included; one photo works on every level as before.
