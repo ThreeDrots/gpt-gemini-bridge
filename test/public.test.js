@@ -36,9 +36,10 @@ describe("public generator slice 1", () => {
       expect(done.job.status).toBe("ready");
       expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("signed_preview");
       const b = pub.getBalances(sql, u.id, T0);
-      expect(b.free_generations.available).toBe(1);
+      expect(b.free_generations.available).toBe(2);
+      expect(b.free_generations.limit).toBe(3);
       expect(b.free_generations.next_return_at).toBe(T0 + 24 * 3600 * 1000);
-      expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_generations.available).toBe(3);
     });
   });
 
@@ -48,12 +49,12 @@ describe("public generator slice 1", () => {
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "f1", requestHash: "h", now: T0 });
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const failed = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
       expect(failed.refunded).toBe(true);
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(3);
       const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "y", resource: "free_rolling", idempotencyKey: "f2", requestHash: "h", now: T0 });
       pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "test-token", now: T0 }); const unknown = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "test-token", outcome: "unknown", errorCode: "PROVIDER_TIMEOUT_UNKNOWN", now: T0 });
       expect(unknown.refunded).toBe(false);
       expect(unknown.job.reconciliation_deadline).toBeGreaterThan(T0);
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(1);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
     });
   });
 
@@ -213,7 +214,7 @@ describe("public generator slice 1", () => {
       }
       const paid = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "bosspaid", requestHash: "h", isBoss: true, now: T0 });
       expect(paid.error).toBeUndefined(); expect(paid.job.kind).toBe("paid_clean");
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(3);
     });
   });
 

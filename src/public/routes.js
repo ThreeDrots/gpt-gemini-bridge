@@ -67,7 +67,7 @@ export async function handlePublicWebhook(request, env) {
       else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
-        text: "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 2 бесплатные генерации каждые 24 часа.",
+        text: "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 3 бесплатные генерации каждые 24 часа.",
       });
     }
   }

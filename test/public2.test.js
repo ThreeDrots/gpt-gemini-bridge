@@ -24,7 +24,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
-    expect(html).toContain("/public/img/cover.jpg");
+    expect(html).toContain("/public/img/cover.jpg?v=2");
+    expect(html).toContain("3 бесплатно");
+    expect(html).not.toContain("2 бесплатные генерации");
     expect(RECIPES).toHaveLength(21);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
     for (const r of RECIPES) {
@@ -173,7 +175,7 @@ describe("public generator slice 2", () => {
       const u = pub.ensureUser(sql, 3001, Date.now());
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
       expect(jobs).toBe(0);
-      expect(pub.getBalances(sql, u.id).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id).free_generations.available).toBe(3);
     });
   });
 

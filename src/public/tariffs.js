@@ -1,6 +1,6 @@
 // Tariffs 2026-12-21: paid balance is star-credits (1 credit = 1 Star
 // of package value). Pruna quality costs 7 credits, max 13 credits.
-export const FREE_GENERATIONS_LIMIT = 2;
+export const FREE_GENERATIONS_LIMIT = 3;
 export const FREE_ASSISTANT_LIMIT = 10;
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Cloudflare Workers AI free pool: 10,000 neurons/day (UTC), ~31 per 512px.
