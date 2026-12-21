@@ -133,7 +133,7 @@ describe("public generator slice 1", () => {
   it("star credits: quality 7, max 13, exact refund, no double reserve", async () => {
     expect(PAID_LEVELS.quality.credits).toBe(7);
     expect(PAID_LEVELS.max.credits).toBe(13);
-    expect(PACKAGES.stars_7).toMatchObject({ stars: 7, credits: 7 });
+    expect(PACKAGES.stars_7).toMatchObject({ stars: 2, credits: 7 }); // temporary payment test
     expect(PACKAGES.stars_13).toMatchObject({ stars: 13, credits: 13 });
     expect(PACKAGES.stars_100).toMatchObject({ stars: 100, credits: 100, assistantMessages: 100 });
     expect(PACKAGES.stars_10).toBeUndefined();
@@ -171,7 +171,7 @@ describe("public generator slice 1", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2007, T0);
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_7", now: T0 });
-      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_7", now: T0 });
+      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 2, telegramPaymentChargeId: "charge_7", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "max7", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free", requestHash: "h", now: T0 });

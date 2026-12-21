@@ -14,7 +14,9 @@ export const HD_UNLOCK_CREDITS = 7;
 // credit able to buy any paid level, as before.
 export const LEGACY_PHOTO_CREDIT_VALUE = 13;
 export const PACKAGES = {
-  stars_7: { code: "stars_7", stars: 7, credits: 7, assistantMessages: 0 },
+  // TEMPORARY payment test 2026-12-21: smallest package at 2 Stars so
+  // the boss can verify live Telegram Stars payment; revert to 7 after.
+  stars_7: { code: "stars_7", stars: 2, credits: 7, assistantMessages: 0 },
   stars_13: { code: "stars_13", stars: 13, credits: 13, assistantMessages: 0 },
   stars_100: { code: "stars_100", stars: 100, credits: 100, assistantMessages: 100 },
 };
