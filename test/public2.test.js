@@ -8,6 +8,7 @@ import { assistantAvailable, askAssistant } from "../src/public/assistant.js";
 import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
 import { handlePublicApi, processGenerationJob } from "../src/public/routes.js";
 import { signInitDataForTest } from "../src/public/init-data.js";
+import { SHOWCASE_IMAGES } from "../src/public/images.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -24,6 +25,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
+    expect(html).toContain("Второе фото для пары");
+    expect(html).toContain("с его согласия");
+    expect(html).toContain("secondImageDataUrl");
     expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).not.toContain("платный образ");
     expect(html).not.toContain("бесплатно: ");
@@ -234,5 +238,36 @@ describe("public generator slice 2", () => {
     expect(done.job.status).toBe("failed_definite");
     expect(done.job.error_code).toBe("PROCESSING_FAILED");
     expect(done.refunded).toBe(true);
+  });
+
+  it("two photos: corrupt second rejected no job; pair is one job, gender lock in prompt", async () => {
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 3005, first_name: "P" }) }, "pubtoken");
+    const testEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken", BOSS_TELEGRAM_IDS: "3005" };
+    const call = (body) => handlePublicApi(new Request("https://x/public/api/generations", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify(body),
+    }), testEnv, new URL("https://x/public/api/generations"), null);
+    const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["suit-kap"];
+    const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover"];
+    const corruptSecond = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: "data:image/jpeg;base64," + "A".repeat(2000), hasSecondPhoto: true });
+    expect(corruptSecond.status).toBe(400);
+    expect((await corruptSecond.json()).error_code).toBe("upload_invalid");
+    const lostSecond = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: null, hasSecondPhoto: true });
+    expect(lostSecond.status).toBe(400);
+    expect((await lostSecond.json()).error_code).toBe("upload_missing");
+    const pair = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    expect(pair.status).toBe(202);
+    const body = await pair.json();
+    expect(body.job.input_count).toBe(2);
+    expect(body.job.second_input_hash).toBeTruthy();
+    expect(body.job.prompt_snapshot).toContain("A man remains a man and a woman remains a woman");
+    expect(body.job.prompt_snapshot).toContain("Never swap their faces, genders or identities");
+    expect(body.job.prompt_snapshot).not.toContain("invented");
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 3005, Date.now());
+      const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
+      expect(jobs).toBe(1);
+    });
   });
 });

@@ -33,7 +33,26 @@ export const FREE_RECIPES = {
 // All cards are available on the free path (Cap, 2026-12-21): paid
 // levels buy quality and size, not access to a look.
 
-export function freeRecipePrompt(recipeId) {
+// Two input photos, one generation (Cap, 2026-12-21): both people stay
+// themselves. Gender is explicit per Kap: a man remains a man, a woman
+// remains a woman, faces/genders/identities are never swapped.
+export const TWO_PHOTO_IDENTITY_PROMPT =
+  "Use both input photos and keep both people exactly themselves: exactly two adult people in the frame, no more and no fewer. The person from the first input photo keeps their own face, gender, age, beard and hairstyle; the person from the second input photo keeps their own face, gender, age, beard and hairstyle. A man remains a man and a woman remains a woman. Never swap their faces, genders or identities between the two input photos, and do not replace either person with anyone else. New scene and outfits for both: ";
+export const COUPLE_TWO_PHOTO_SCENE =
+  "the two of them together as a romantic couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic";
+
+export function freeRecipePrompt(recipeId, inputCount = 1) {
   const preset = FREE_RECIPES[recipeId];
-  return preset ? IDENTITY_PROMPT + preset : null;
+  if (!preset) return null;
+  if (inputCount >= 2) return TWO_PHOTO_IDENTITY_PROMPT + (recipeId === "couple" ? COUPLE_TWO_PHOTO_SCENE : preset);
+  return IDENTITY_PROMPT + preset;
+}
+
+// Paid path with two photos: same identity lock, server-side, so the
+// client prompt cannot drop it. The couple card swaps its invented
+// partner for the real second person.
+export function twoPhotoPrompt(prompt, recipeId = null) {
+  if (recipeId === "couple") return TWO_PHOTO_IDENTITY_PROMPT + COUPLE_TWO_PHOTO_SCENE;
+  const text = String(prompt || "").trim();
+  return text.startsWith(TWO_PHOTO_IDENTITY_PROMPT) ? text : TWO_PHOTO_IDENTITY_PROMPT + text;
 }

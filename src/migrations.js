@@ -497,5 +497,21 @@ export const MIGRATIONS = [
       sql.exec(`UPDATE pub_generation_jobs SET credit_amount=13 WHERE resource_kind='paid' AND credit_amount IS NULL AND status IN ('queued','running','unknown')`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (22, 'v22_star_credit_pricing', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ qualityCredits: 7, maxCredits: 13, package100Credits: 100, legacyPhotoCreditValue: 13 }), migrationNow);
     }
+  },
+  {
+    version: 23,
+    apply(sql, migrationNow) {
+      // Two-photo generations (couple look): journal the second input
+      // the same way as the first, plus the input count.
+      const addCol = (col, def) => {
+        const cols = sql.exec(`PRAGMA table_info(pub_generation_jobs)`).toArray().map(r => r.name);
+        if (!cols.includes(col)) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN ${col} ${def};`);
+      };
+      addCol('input_count', 'INTEGER');
+      addCol('second_input_bytes', 'INTEGER');
+      addCol('second_input_hash', 'TEXT');
+      sql.exec(`UPDATE pub_generation_jobs SET input_count=CASE WHEN input_kind='photo' THEN 1 ELSE 0 END WHERE input_count IS NULL`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (23, 'v23_two_photo_inputs', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ inputCount: true, secondInputBytes: true, secondInputHash: true }), migrationNow);
+    }
   }
 ];

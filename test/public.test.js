@@ -5,8 +5,9 @@ import { generatePaid } from "../src/public/replicate.js";
 import { PAID_LEVELS, PACKAGES, resolvePaidLevel } from "../src/public/tariffs.js";
 import { MIGRATIONS } from "../src/migrations.js";
 import * as pub from "../src/public/store.js";
-import { isBoss, runFluxFree } from "../src/public/flux.js";
-import { freeRecipePrompt, FREE_RECIPES, IDENTITY_PROMPT } from "../src/public/recipes.js";
+import { isBoss, runFluxFree, collageTwoInputs } from "../src/public/flux.js";
+import { SHOWCASE_IMAGES } from "../src/public/images.js";
+import { freeRecipePrompt, FREE_RECIPES, IDENTITY_PROMPT, twoPhotoPrompt } from "../src/public/recipes.js";
 
 const stub = () => env.THREE_DROTS_COORDINATOR.get(env.THREE_DROTS_COORDINATOR.idFromName("main"));
 async function inTx(fn) {
@@ -119,6 +120,9 @@ describe("public generator slice 1", () => {
     expect(bodies[0].body.input).toMatchObject({ mode: "quality", aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true, images: ["data:image/jpeg;base64,AA=="] });
     const max = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "max", prompt: "x", fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p2", status: "succeeded", output: "https://img/max.jpg" }) }; } });
     expect(max.outcome).toBe("success"); expect(max.model).toBe("prunaai/p-image-2:max"); expect(bodies[1].body.input.mode).toBe("max");
+    const pair = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "couple", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p3", status: "succeeded", output: "https://img/pair.jpg" }) }; } });
+    expect(pair.outcome).toBe("success");
+    expect(bodies[2].body.input.images).toEqual(["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"]);
     let calls = 0;
     const invalid = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "banana", prompt: "x", fetchImpl: async () => { calls++; } });
     expect(invalid.errorCode).toBe("PAID_LEVEL_INVALID"); expect(calls).toBe(0);
@@ -225,6 +229,13 @@ describe("public generator slice 1", () => {
     expect(freeRecipePrompt("evil_custom")).toBeNull();
     expect(freeRecipePrompt("couple")).toContain("Exactly two adult people in the frame");
     expect(freeRecipePrompt("couple")).toContain("person from the input photo, unchanged");
+    const pairPrompt = freeRecipePrompt("couple", 2);
+    expect(pairPrompt).toContain("both input photos");
+    expect(pairPrompt).toContain("A man remains a man and a woman remains a woman");
+    expect(pairPrompt).toContain("Never swap their faces, genders or identities");
+    expect(pairPrompt).not.toContain("invented");
+    expect(twoPhotoPrompt("anything", "couple")).toBe(pairPrompt);
+    expect(twoPhotoPrompt("viking duo", "viking")).toContain("A man remains a man");
   });
 
   it("free presets: identity locked server-side, outfits gender-neutral", async () => {
@@ -297,5 +308,30 @@ describe("public generator slice 1", () => {
       expect(b.job.input_bytes).toBeNull();
       expect(b.job.input_hash).toBeNull();
     });
+  });
+
+  it("two photos: free collage is one 500x500 input, journal records second", async () => {
+    const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["suit-kap"];
+    const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover"];
+    const collage = collageTwoInputs(man, woman);
+    expect(collage.width).toBe(500); expect(collage.height).toBe(500);
+    expect(collage.bytes[0]).toBe(0xff); expect(collage.bytes[1]).toBe(0xd8);
+    expect(collage.bytes.length).toBeGreaterThan(5000);
+    let aiPrompt = "";
+    const ok = await runFluxFree({ env: { AI: { run: async (model, opts) => { aiPrompt = await new Response(opts.multipart.body).text(); return { image: btoa("jpegbytes") }; } } }, prompt: freeRecipePrompt("couple", 2), imageDataUrl: man, secondImageDataUrl: woman });
+    expect(ok.outcome).toBe("success");
+    expect(aiPrompt).toContain("A man remains a man and a woman remains a woman");
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2008, T0);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "free_rolling", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", now: T0 });
+      expect(a.error).toBeUndefined();
+      expect(a.job.input_count).toBe(2);
+      expect(a.job.second_input_bytes).toBe(222);
+      expect(a.job.second_input_hash).toBe("womanhash");
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "free_rolling", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", now: T0 });
+      expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
+      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+    });
+    function pairPromptText() { return freeRecipePrompt("couple", 2); }
   });
 });

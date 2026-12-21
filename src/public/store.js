@@ -77,7 +77,8 @@ function consumeFreePool(sql, jobId) {
 
 // Reserve one generation. resource: free_rolling | paid. Idempotent by
 // (owner, idempotency_key); same key + other hash = conflict.
-export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
+export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, secondInputBytes = null, secondInputHash = null, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
+  const inputCount = hasInput ? (secondInputHash ? 2 : 1) : 0;
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
@@ -96,9 +97,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     }
     const jobId = uid("job");
     if (resource === "free_rolling" && !reserveFreePool(sql, jobId, now)) return { error: "free_pool_exhausted", status: 429 };
-    sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level)
-      VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`,
-      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null);
+    sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, input_count, second_input_bytes, second_input_hash)
+      VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?,?,?)`,
+      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null);
     return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
   }
   if (resource === "free_rolling") {
@@ -117,9 +118,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   // Exact amount reserved from the balance, so refund/consume settle the
   // same sum even if tariffs change while the job is in flight.
   const creditAmount = resource === "paid" ? paid.credits : resource === "paid_referral" ? 1 : null;
-  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, credit_amount)
-    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?)`,
-    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, creditAmount);
+  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, credit_amount, input_count, second_input_bytes, second_input_hash)
+    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, creditAmount, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null);
   if (resource === "free_rolling") {
     if (!reserveFreePool(sql, jobId, now)) {
       sql.exec(`DELETE FROM pub_generation_jobs WHERE id=?`, jobId);

@@ -10,10 +10,13 @@ export function classifyReplicate(status, body) {
   return "unknown";
 }
 
-export async function runReplicateModel({ env = {}, model, mode, prompt, imageUrl = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
+export async function runReplicateModel({ env = {}, model, mode, prompt, imageUrl = null, imageUrls = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
   if (!env.REPLICATE_API_TOKEN) return { outcome: "definite_failure", errorCode: "REPLICATE_TOKEN_MISSING" };
   const input = { prompt, mode, aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true };
-  if (imageUrl) input.images = [imageUrl];
+  // Pruna takes up to 10 references: two photos go as two images, one
+  // generation, both identities preserved by the server prompt.
+  const images = (Array.isArray(imageUrls) && imageUrls.length ? imageUrls : [imageUrl]).filter(Boolean);
+  if (images.length) input.images = images;
   let response;
   try {
     response = await fetchImpl(`https://api.replicate.com/v1/models/${model}/predictions`, {

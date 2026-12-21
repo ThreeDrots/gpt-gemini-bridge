@@ -5,7 +5,7 @@ import { verifyInitData } from "./init-data.js";
 import { generatePaid } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
 import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
-import { freeRecipePrompt, IDENTITY_PROMPT } from "./recipes.js";
+import { freeRecipePrompt, IDENTITY_PROMPT, TWO_PHOTO_IDENTITY_PROMPT, twoPhotoPrompt } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant } from "./assistant.js";
@@ -93,7 +93,7 @@ async function sessionUser(request, env) {
 
 // Queue processor: claim exactly once, run provider, store output, finish.
 // Called via ctx.waitUntil on create and on polling a queued/stale job.
-export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null } = {}) {
+export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = null, secondImageDataUrl = null } = {}) {
   const claimToken = crypto.randomUUID();
   const claim = await publicCall(env, "claimGeneration", { jobId, claimToken });
   if (!claim.claimed) return claim;
@@ -104,8 +104,8 @@ export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = 
   let result, stored = {};
   try {
     result = job.kind === "free_signed"
-      ? await runFluxFree({ env, prompt: prompt || job.prompt_snapshot, imageDataUrl: imageDataUrl || null })
-      : await generatePaid({ env, level: job.paid_level || "quality", prompt: prompt || job.prompt_snapshot, imageUrl: imageDataUrl || null });
+      ? await runFluxFree({ env, prompt: prompt || job.prompt_snapshot, imageDataUrl: imageDataUrl || null, secondImageDataUrl: secondImageDataUrl || null })
+      : await generatePaid({ env, level: job.paid_level || "quality", prompt: prompt || job.prompt_snapshot, imageUrls: [imageDataUrl, secondImageDataUrl].filter(Boolean) });
     if (result.outcome === "success") {
       stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl || null, outputBytes: result.outputBytes || null, contentType: result.contentType || null, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
     }
@@ -163,27 +163,42 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       // Free FLUX: server presets only, client prompt ignored. Boss may
       // use a custom prompt, but a chosen card still uses the server
       // preset, and identity is prepended server-side either way.
+      // Two photos, one generation: validate both inputs the same way
+      // before reserving anything. A lone second photo is used as the
+      // single input; two photos keep both identities (gender lock in
+      // the server prompt, never swapped).
+      const firstUpload = validateUpload(body.imageDataUrl);
+      if (!firstUpload.ok) return json({ ok: false, error_code: firstUpload.error, message: "Фото не дошло или повреждено. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      const secondUpload = validateUpload(body.secondImageDataUrl);
+      if (!secondUpload.ok) return json({ ok: false, error_code: secondUpload.error, message: "Второе фото не дошло или повреждено. Загрузи его ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      // Client says a photo was chosen but nothing arrived (Telegram Web
+      // loss): honest error before reserving, never a random person.
+      if (body.hasPhoto && !firstUpload.dataUrl) return json({ ok: false, error_code: "upload_missing", message: "Фото выбрано, но не дошло до сервера. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      if (body.hasSecondPhoto && !secondUpload.dataUrl) return json({ ok: false, error_code: "upload_missing", message: "Второе фото выбрано, но не дошло до сервера. Загрузи его ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      const uploads = [firstUpload, secondUpload].filter(u => u.dataUrl);
+      const inputCount = uploads.length;
+      const upload = uploads[0] || firstUpload;
+      const second = inputCount === 2 ? uploads[1] : null;
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       if (body.resource === "free_rolling") {
-        const preset = freeRecipePrompt(body.recipeId);
+        const preset = freeRecipePrompt(body.recipeId, inputCount);
         if (preset) prompt = preset;
         else if (!boss) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
-        else if (prompt && body.imageDataUrl && !prompt.startsWith(IDENTITY_PROMPT)) prompt = IDENTITY_PROMPT + prompt;
+        else if (prompt && inputCount === 2 && !prompt.startsWith(TWO_PHOTO_IDENTITY_PROMPT)) prompt = TWO_PHOTO_IDENTITY_PROMPT + prompt;
+        else if (prompt && inputCount === 1 && !prompt.startsWith(IDENTITY_PROMPT)) prompt = IDENTITY_PROMPT + prompt;
+      } else if (body.resource === "paid" && inputCount === 2) {
+        prompt = twoPhotoPrompt(prompt, body.recipeId || null);
       }
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
       if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Pruna max." }, 400);
-      const upload = validateUpload(body.imageDataUrl);
-      if (!upload.ok) return json({ ok: false, error_code: upload.error, message: "Фото не дошло или повреждено. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
-      // Client says a photo was chosen but nothing arrived (Telegram Web
-      // loss): honest error before reserving, never a random person.
-      if (body.hasPhoto && !upload.dataUrl) return json({ ok: false, error_code: "upload_missing", message: "Фото выбрано, но не дошло до сервера. Загрузи фото ещё раз — генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
-      const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash }));
+      const secondImageHash = second ? await sha256(second.dataUrl) : null;
+      const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount }));
       const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, isBoss: boss, bossPaidDailyLimit, paidLevel: paidLevel?.level || null });
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, secondInputBytes: second?.bytes || null, secondInputHash: secondImageHash, isBoss: boss, bossPaidDailyLimit, paidLevel: paidLevel?.level || null });
       if (!created.cached) {
-        const run = (async () => { await new Promise(r => setTimeout(r, 100)); return processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl }); })();
+        const run = (async () => { await new Promise(r => setTimeout(r, 100)); return processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl, secondImageDataUrl: second?.dataUrl || null }); })();
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
       const { balances } = await publicCall(env, "balances", { ownerId });
