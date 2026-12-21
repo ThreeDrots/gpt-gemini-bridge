@@ -28,7 +28,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Второе фото для пары");
     expect(html).toContain("с его согласия");
     expect(html).toContain("secondImageDataUrl");
-    expect(html).toContain("(можно создать пару из двух фото только pruna max 1216×1632)");
+    expect(html).toContain("(можно создать пару из двух фото только в pruna max 1216×1632)");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
     expect(html).toContain("Пара из двух фото — только Pruna max");
