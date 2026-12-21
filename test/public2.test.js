@@ -48,6 +48,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("lookClose");
     expect(html).toContain("Выбрать этот образ");
     expect(html).toContain("openLook(Number(el.dataset.idx))");
+    expect(html).toContain("padding:33vh");
     const coverBytes = new Uint8Array(await cover.arrayBuffer());
     let coverW = 0, coverH = 0;
     for (let i = 0; i < coverBytes.length - 9; i++) {
