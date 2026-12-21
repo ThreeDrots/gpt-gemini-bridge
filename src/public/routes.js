@@ -192,6 +192,10 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
       if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Pruna max." }, 400);
+      // Two photos in one generation: Pruna max only (Cap, 2026-12-21).
+      // Free FLUX and quality reject the second photo before any reserve,
+      // boss included; one photo works on every level as before.
+      if (inputCount === 2 && paidLevel?.level !== "max") return json({ ok: false, error_code: "two_photos_max_only", message: "Пара из двух фото — только Pruna max 1216×1632 за 13 кредитов. Выбери высокий уровень или убери второе фото. Генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const secondImageHash = second ? await sha256(second.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount }));

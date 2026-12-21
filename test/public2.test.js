@@ -28,7 +28,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Второе фото для пары");
     expect(html).toContain("с его согласия");
     expect(html).toContain("secondImageDataUrl");
-    expect(html).toContain("(можно создать пару из двух фото)");
+    expect(html).toContain("(можно создать пару из двух фото только pruna max 1216×1632)");
+    expect(html).toContain("Пара из двух фото — только Pruna max");
+    expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).not.toContain("платный образ");
     expect(html).not.toContain("бесплатно: ");
@@ -257,7 +259,18 @@ describe("public generator slice 2", () => {
     const lostSecond = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: null, hasSecondPhoto: true });
     expect(lostSecond.status).toBe(400);
     expect((await lostSecond.json()).error_code).toBe("upload_missing");
-    const pair = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    // Two photos: max only. Free and quality reject before any job,
+    // boss (3005) included; one photo on free still works.
+    const pairFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    expect(pairFree.status).toBe(400);
+    expect((await pairFree.json()).error_code).toBe("two_photos_max_only");
+    const pairQuality = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
+    expect(pairQuality.status).toBe(400);
+    expect((await pairQuality.json()).error_code).toBe("two_photos_max_only");
+    const soloFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true });
+    expect(soloFree.status).toBe(202);
+    expect((await soloFree.json()).job.input_count).toBe(1);
+    const pair = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true });
     expect(pair.status).toBe(202);
     const body = await pair.json();
     expect(body.job.input_count).toBe(2);
@@ -268,7 +281,7 @@ describe("public generator slice 2", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 3005, Date.now());
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
-      expect(jobs).toBe(1);
+      expect(jobs).toBe(2); // solo free + pair max; rejects created none
     });
   });
 });
