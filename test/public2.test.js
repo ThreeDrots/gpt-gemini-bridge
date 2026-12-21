@@ -36,7 +36,10 @@ describe("public generator slice 2", () => {
     }
     const cover = await worker.fetch(new Request("https://x/public/img/cover.jpg"), {});
     expect(cover.status).toBe(200);
-    expect(html).toContain("aspect-ratio:3/4");
+    expect(html).toContain("heroTitle");
+    expect(html).toContain("Популярные образы");
+    expect(html).toContain("Смотреть все");
+    expect(html).toContain("Описать образ");
     const coverBytes = new Uint8Array(await cover.arrayBuffer());
     let coverW = 0, coverH = 0;
     for (let i = 0; i < coverBytes.length - 9; i++) {
