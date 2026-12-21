@@ -130,7 +130,7 @@ async function rateGate(env, ownerId, bucket, limit, windowMs = 60000) {
 export async function handlePublicApi(request, env, url, ctx = null) {
   const path = url.pathname.replace("/public/api", "");
   let body = {};
-  if (request.method === "POST" || request.method === "DELETE") { try { body = await request.json(); } catch { return json({ ok: false, error_code: "validation_error" }, 400); } }
+  if (request.method === "POST" || request.method === "DELETE") { const text = await request.text(); if (text) { try { body = JSON.parse(text); } catch { return json({ ok: false, error_code: "validation_error" }, 400); } } }
   if (path === "/session" && request.method === "POST") {
     const verified = await verifyInitData(body.initData || "", env.PUBLIC_TELEGRAM_BOT_TOKEN);
     if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
