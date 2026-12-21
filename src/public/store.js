@@ -1,7 +1,7 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, FREE_POOL_NEURONS_PER_DAY, FREE_GENERATION_NEURONS, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, FREE_POOL_NEURONS_PER_DAY, FREE_GENERATION_NEURONS, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, resolvePaidLevel } from "./tariffs.js";
 import { signatureOverlayPlan } from "./signature.js";
 
 const uid = (p) => `${p}_${crypto.randomUUID()}`;
@@ -105,14 +105,21 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
   } else if (resource === "paid") {
-    if (balance(sql, ownerId, "photo_credits").available < 1 && balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409 };
-    if (balance(sql, ownerId, "photo_credits").available < 1) resource = "paid_referral";
+    // Price is server-side by level (quality 7 / max 13 star-credits).
+    // A referral HD credit still covers one clean photo in full.
+    if (balance(sql, ownerId, "photo_credits").available < paid.credits) {
+      if (balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409, credits_required: paid.credits };
+      resource = "paid_referral";
+    }
   } else return { error: "resource_choice_required", status: 400, balances: getBalances(sql, ownerId, now) };
 
   const jobId = uid("job");
-  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level)
-    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`,
-    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null);
+  // Exact amount reserved from the balance, so refund/consume settle the
+  // same sum even if tariffs change while the job is in flight.
+  const creditAmount = resource === "paid" ? paid.credits : resource === "paid_referral" ? 1 : null;
+  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, credit_amount)
+    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?)`,
+    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, creditAmount);
   if (resource === "free_rolling") {
     if (!reserveFreePool(sql, jobId, now)) {
       sql.exec(`DELETE FROM pub_generation_jobs WHERE id=?`, jobId);
@@ -121,9 +128,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     sql.exec(`INSERT INTO pub_rolling_events (id, owner_user_id, resource_kind, related_type, related_id, status, reserved_at, idempotency_key, created_at)
       VALUES (?,?, 'free_generation','generation_job',?,'reserved',?,?,?)`, uid("evt"), ownerId, jobId, now, `gen:${idempotencyKey}`, now);
   } else {
-    sql.exec(`UPDATE pub_balances SET available=available-1, reserved=reserved+1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>0`, now, ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits");
+    sql.exec(`UPDATE pub_balances SET available=available-?, reserved=reserved+?, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>=?`, creditAmount, creditAmount, now, ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits", creditAmount);
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,?,'reserve',-1,'generation_job',?,?,?)`, uid("led"), ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits", jobId, `gen-reserve:${jobId}`, now);
+      VALUES (?,?,?,'reserve',?,'generation_job',?,?,?)`, uid("led"), ownerId, resource === "paid_referral" ? "referral_hd_credits" : "photo_credits", -creditAmount, jobId, `gen-reserve:${jobId}`, now);
   }
   return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
 }
@@ -168,15 +175,23 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   sql.exec(`UPDATE pub_generation_jobs SET status='ready', finished_at=? WHERE id=?`, now, jobId);
   return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId), assets: galleryAssets(sql, job.owner_user_id, jobId) };
 }
+// Amount this job reserved. Legacy jobs created before credit pricing
+// have credit_amount NULL: their reserve was 1 old photo credit, which
+// migration v22 converted to LEGACY_PHOTO_CREDIT_VALUE credits.
+function reservedAmount(job) {
+  if (job.credit_amount != null) return job.credit_amount;
+  return job.resource_kind === "paid" ? LEGACY_PHOTO_CREDIT_VALUE : 1;
+}
 function releaseReserve(sql, job, now) {
   releaseFreePool(sql, job.id);
   if (job.resource_kind === "boss") return;
   if (job.resource_kind === "free_rolling") {
     sql.exec(`UPDATE pub_rolling_events SET status='released', released_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`, now, job.id);
   } else {
-    sql.exec(`UPDATE pub_balances SET available=available+1, reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>0`, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits");
+    const amount = reservedAmount(job);
+    sql.exec(`UPDATE pub_balances SET available=available+?, reserved=reserved-?, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>=?`, amount, amount, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", amount);
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,?,'refund',1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", job.id, `gen-refund:${job.id}`, now);
+      VALUES (?,?,?,'refund',?,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", amount, job.id, `gen-refund:${job.id}`, now);
   }
 }
 function consumeReserve(sql, job, now) {
@@ -186,9 +201,10 @@ function consumeReserve(sql, job, now) {
     sql.exec(`UPDATE pub_rolling_events SET status='consumed', consumed_at=?, returns_at=? WHERE related_type='generation_job' AND related_id=? AND status='reserved'`,
       now, now + ROLLING_WINDOW_MS, job.id);
   } else {
-    sql.exec(`UPDATE pub_balances SET reserved=reserved-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>0`, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits");
+    const amount = reservedAmount(job);
+    sql.exec(`UPDATE pub_balances SET reserved=reserved-?, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND reserved>=?`, amount, now, job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", amount);
     sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-      VALUES (?,?,?,'consume',-1,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", job.id, `gen-consume:${job.id}`, now);
+      VALUES (?,?,?,'consume',?,'generation_job',?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`, uid("led"), job.owner_user_id, job.resource_kind === "paid_referral" ? "referral_hd_credits" : "photo_credits", -amount, job.id, `gen-consume:${job.id}`, now);
   }
 }
 
@@ -216,19 +232,22 @@ export function hdUnlock(sql, { ownerId, assetId, idempotencyKey, now = Date.now
   const existing = one(sql, `SELECT * FROM pub_hd_unlocks WHERE owner_user_id=? AND source_asset_id=? AND status='unlocked'`, ownerId, assetId);
   if (existing) return { ok: true, unlock: existing, asset: galleryAssets(sql, ownerId, asset.generation_job_id).find(a => a.kind === "hd_unlocked") || null, cached: true };
   if (asset.kind !== "signed_preview") return { error: "validation_error", status: 400 };
+  // Referral HD credit covers the opening in full, as promised;
+  // otherwise it costs HD_UNLOCK_CREDITS star-credits.
   const source = balance(sql, ownerId, "referral_hd_credits").available > 0 ? "referral_hd_credits"
-    : balance(sql, ownerId, "photo_credits").available > 0 ? "photo_credits" : null;
-  if (!source) return { error: "insufficient_resource", status: 409 };
+    : balance(sql, ownerId, "photo_credits").available >= HD_UNLOCK_CREDITS ? "photo_credits" : null;
+  if (!source) return { error: "insufficient_resource", status: 409, credits_required: HD_UNLOCK_CREDITS };
+  const amount = source === "referral_hd_credits" ? 1 : HD_UNLOCK_CREDITS;
   const clean = one(sql, `SELECT * FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, asset.generation_job_id);
   if (!clean) return { error: "not_found", status: 404 };
-  sql.exec(`UPDATE pub_balances SET available=available-1, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>0`, now, ownerId, source);
+  sql.exec(`UPDATE pub_balances SET available=available-?, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>=?`, amount, now, ownerId, source, amount);
   const changed = one(sql, `SELECT changes() AS c`);
   if (!changed || changed.c !== 1) return { error: "insufficient_resource", status: 409 };
   const unlockId = uid("hd");
   sql.exec(`INSERT INTO pub_hd_unlocks (id, owner_user_id, source_asset_id, hd_asset_id, credit_source, status, idempotency_key, created_at, unlocked_at)
     VALUES (?,?,?,?,?,'unlocked',?,?,?)`, unlockId, ownerId, assetId, clean.id, source, idempotencyKey, now, now);
   sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-    VALUES (?,?,?,'consume',-1,'hd_unlock',?,?,?)`, uid("led"), ownerId, source, unlockId, `hd:${unlockId}`, now);
+    VALUES (?,?,?,'consume',?,'hd_unlock',?,?,?)`, uid("led"), ownerId, source, -amount, unlockId, `hd:${unlockId}`, now);
   sql.exec(`UPDATE pub_photo_assets SET kind='hd_unlocked', status='available' WHERE id=?`, clean.id);
   return { ok: true, unlock: one(sql, `SELECT * FROM pub_hd_unlocks WHERE id=?`, unlockId), asset: { id: clean.id, kind: "hd_unlocked", url: "/public/api/photo/" + clean.id } };
 }
@@ -261,7 +280,11 @@ export function applySuccessfulPayment(sql, { ownerId, invoicePayload, currency,
   sql.exec(`INSERT INTO pub_payments (id, owner_user_id, order_id, telegram_payment_charge_id, currency, stars_amount, status, created_at)
     VALUES (?,?,?,?,?,?,'recorded',?)`, paymentId, ownerId, order.id, telegramPaymentChargeId, currency, totalAmount, now);
   const snap = JSON.parse(order.entitlements_snapshot);
-  if (snap.photoCredits) grant(sql, ownerId, "photo_credits", snap.photoCredits, "order", order.id, `order:${order.id}:photo`, now);
+  // New packages snapshot star-credits directly. A legacy order created
+  // before credit pricing snapshots old photo credits; convert at the
+  // same rate as migration v22 so its promise is kept in full.
+  const credits = snap.credits ?? (snap.photoCredits ? snap.photoCredits * LEGACY_PHOTO_CREDIT_VALUE : 0);
+  if (credits) grant(sql, ownerId, "photo_credits", credits, "order", order.id, `order:${order.id}:photo`, now);
   if (snap.assistantMessages) grant(sql, ownerId, "assistant_messages", snap.assistantMessages, "order", order.id, `order:${order.id}:assistant`, now);
   sql.exec(`UPDATE pub_payments SET status='applied' WHERE id=?`, paymentId);
   sql.exec(`UPDATE pub_orders SET status='fulfilled' WHERE id=?`, order.id);

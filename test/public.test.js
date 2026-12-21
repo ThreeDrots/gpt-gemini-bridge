@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
 import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js";
 import { generatePaid } from "../src/public/replicate.js";
-import { PAID_LEVELS, resolvePaidLevel } from "../src/public/tariffs.js";
+import { PAID_LEVELS, PACKAGES, resolvePaidLevel } from "../src/public/tariffs.js";
+import { MIGRATIONS } from "../src/migrations.js";
 import * as pub from "../src/public/store.js";
 import { isBoss, runFluxFree } from "../src/public/flux.js";
 import { freeRecipePrompt, FREE_RECIPES, IDENTITY_PROMPT } from "../src/public/recipes.js";
@@ -69,7 +70,7 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("Stars payment idempotent: double webhook grants once, v19 packages", async () => {
+  it("Stars payment idempotent: double webhook grants once, 100 package = 100 credits + 100 messages", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 1005, T0);
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_100", now: T0 });
@@ -78,9 +79,10 @@ describe("public generator slice 1", () => {
       const first = pub.applySuccessfulPayment(sql, pay);
       const second = pub.applySuccessfulPayment(sql, pay);
       expect(second.cached).toBe(true);
-      expect(first.balances.photo_credits).toBe(12);
+      expect(first.balances.photo_credits).toBe(100);
       expect(pub.getBalances(sql, u.id, T0).assistant_messages).toBe(100);
-      const bad = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 }).order;
+      const bad = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_7", now: T0 }).order;
+      expect(pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 }).error).toBe("validation_error");
       expect(pub.validatePreCheckout(sql, { ownerId: u.id, invoicePayload: bad.invoice_payload, currency: "XTR", totalAmount: 999, now: T0 }).ok).toBe(false);
     });
   });
@@ -123,21 +125,79 @@ describe("public generator slice 1", () => {
     expect(timeout.outcome).toBe("unknown"); expect(timeout.attempts).toBe(1);
   });
 
-  it("paid level stored, invalid rejected, moderation refunds credit", async () => {
+  it("star credits: quality 7, max 13, exact refund, no double reserve", async () => {
+    expect(PAID_LEVELS.quality.credits).toBe(7);
+    expect(PAID_LEVELS.max.credits).toBe(13);
+    expect(PACKAGES.stars_7).toMatchObject({ stars: 7, credits: 7 });
+    expect(PACKAGES.stars_13).toMatchObject({ stars: 13, credits: 13 });
+    expect(PACKAGES.stars_100).toMatchObject({ stars: 100, credits: 100, assistantMessages: 100 });
+    expect(PACKAGES.stars_10).toBeUndefined();
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2005, T0);
-      const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 });
-      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 10, telegramPaymentChargeId: "charge_pruna", now: T0 });
+      const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_13", now: T0 });
+      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 13, telegramPaymentChargeId: "charge_pruna", now: T0 });
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "seedream", idempotencyKey: "badlevel", requestHash: "h", now: T0 }).error).toBe("paid_level_invalid");
       const q = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
       expect(q.job.paid_level).toBe("quality");
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      expect(q.job.credit_amount).toBe(7);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
+      expect(dup.cached).toBe(true);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
+      // 6 credits cannot buy max (13) and nothing is taken.
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "mshort", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
       pub.claimGeneration(sql, { jobId: q.job.id, claimToken: "ctq", now: T0 });
       const done = pub.finishGeneration(sql, { jobId: q.job.id, claimToken: "ctq", outcome: "moderated", errorCode: "MODERATION_REJECTED", model: "prunaai/p-image-2:quality", now: T0 });
       expect(done.refunded).toBe(true);
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(1);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
       const m = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "mlevel", requestHash: "h", now: T0 });
       expect(m.job.paid_level).toBe("max");
+      expect(m.job.credit_amount).toBe(13);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      pub.claimGeneration(sql, { jobId: m.job.id, claimToken: "ctm", now: T0 });
+      pub.finishGeneration(sql, { jobId: m.job.id, claimToken: "ctm", outcome: "success", outputUrl: "https://img/max.jpg", model: "prunaai/p-image-2:max", now: T0 });
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+    });
+  });
+
+  it("star credits: 7 package buys quality, unlock costs 7, referral covers unlock", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2007, T0);
+      const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_7", now: T0 });
+      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_7", now: T0 });
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "max7", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free", requestHash: "h", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "ct7", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "ct7", outcome: "success", outputUrl: "https://img/7.jpg", now: T0 });
+      const unlock = pub.hdUnlock(sql, { ownerId: u.id, assetId: done.assets[0].id, idempotencyKey: "u7unlock", now: T0 });
+      expect(unlock.asset.kind).toBe("hd_unlocked");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      // Second frame: no credits, no referral -> rejected, nothing taken.
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free2", requestHash: "h", now: T0 });
+      pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", now: T0 });
+      const done2 = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", outcome: "success", outputUrl: "https://img/8.jpg", now: T0 });
+      expect(pub.hdUnlock(sql, { ownerId: u.id, assetId: done2.assets[0].id, idempotencyKey: "u7unlock2", now: T0 }).error).toBe("insufficient_resource");
+    });
+  });
+
+  it("migration v22: legacy photo credits convert x13 incl. reserved job", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2008, T0);
+      sql.exec(`INSERT INTO pub_balances (owner_user_id, resource_kind, available, reserved, updated_at) VALUES (?, 'photo_credits', 2, 1, ?)`, u.id, T0);
+      sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, idempotency_key, request_hash, created_at, paid_level, credit_amount) VALUES ('job_legacy_v22', ?, 'paid_clean', 'paid', 'queued', 'x', 'legacyv22', 'h', ?, 'quality', NULL)`, u.id, T0);
+      MIGRATIONS.find(m => m.version === 22).apply(sql, T0);
+      const bal = sql.exec(`SELECT available, reserved FROM pub_balances WHERE owner_user_id=? AND resource_kind='photo_credits'`, u.id).one();
+      expect(bal.available).toBe(26);
+      expect(bal.reserved).toBe(13);
+      const job = sql.exec(`SELECT credit_amount FROM pub_generation_jobs WHERE id='job_legacy_v22'`).one();
+      expect(job.credit_amount).toBe(13);
+      pub.claimGeneration(sql, { jobId: "job_legacy_v22", claimToken: "ctlegacy", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: "job_legacy_v22", claimToken: "ctlegacy", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
+      expect(done.refunded).toBe(true);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(39);
     });
   });
 

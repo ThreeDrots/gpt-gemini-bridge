@@ -255,7 +255,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
-      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.photoCredits} фото${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (quality — 7, max — 13)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
       let invoiceLink = null;
       if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
         const link = await telegramApi(env, "createInvoiceLink", invoice);

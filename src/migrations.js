@@ -480,5 +480,22 @@ export const MIGRATIONS = [
       if (!cols.includes('paid_level')) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN paid_level TEXT;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (21, 'v21_pruna_paid_levels', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ paidLevels: ['quality', 'max'], model: 'prunaai/p-image-2' }), migrationNow);
     }
+  },
+  {
+    version: 22,
+    apply(sql, migrationNow) {
+      // Star-credit pricing: quality 7, max 13, package 100 = 100 credits.
+      // Existing photo_credits were bought as whole clean photos
+      // (10 Stars each, or 12 per 100). Convert each at 13 credits so an
+      // old credit still buys any paid level, exactly as it bought one
+      // clean HD photo before; nobody's balance is devalued. Reserved
+      // converts too, and in-flight paid jobs record the converted
+      // reserve so refund/consume settle the exact sum.
+      const cols = sql.exec(`PRAGMA table_info(pub_generation_jobs)`).toArray().map(r => r.name);
+      if (!cols.includes('credit_amount')) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN credit_amount INTEGER;`);
+      sql.exec(`UPDATE pub_balances SET available=available*13, reserved=reserved*13, updated_at=? WHERE resource_kind='photo_credits'`, migrationNow);
+      sql.exec(`UPDATE pub_generation_jobs SET credit_amount=13 WHERE resource_kind='paid' AND credit_amount IS NULL AND status IN ('queued','running','unknown')`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (22, 'v22_star_credit_pricing', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ qualityCredits: 7, maxCredits: 13, package100Credits: 100, legacyPhotoCreditValue: 13 }), migrationNow);
+    }
   }
 ];
