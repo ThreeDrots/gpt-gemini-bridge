@@ -25,7 +25,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
     expect(html).toContain("/public/img/cover.jpg?v=3");
-    expect(html).toContain("3 бесплатно");
+    expect(html).not.toContain("платный образ");
+    expect(html).not.toContain("бесплатно: ");
+    expect(html).not.toContain("class=price");
     expect(html).not.toContain("2 бесплатные генерации");
     expect(RECIPES).toHaveLength(21);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
