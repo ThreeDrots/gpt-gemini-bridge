@@ -19,7 +19,7 @@ export const FREE_RECIPES = {
   fitness: "Athletic sportswear, training pose, bright premium gym, photorealistic",
   business: "Confident business portrait, tailored blazer and shirt, panoramic office, photorealistic",
   rooftop: "Rooftop cocktail, elegant evening outfit, cocktail glass, city at sunset, photorealistic",
-  couple: "Romantic adult couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant outfits, photorealistic",
+  couple: "Exactly two adult people in the frame, no more and no fewer: the person from the input photo, unchanged in face, gender, age, beard and hairstyle, standing together with one invented adult romantic partner beside them, the two of them as a couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic",
   bar: "Elegant cocktail bar, burgundy velvet evening outfit, cocktail glass, warm bokeh lights, confident smile, photorealistic",
   viking: "Viking warrior portrait, fur-trimmed leather armor, snowy fjord and mountains behind, photorealistic",
   pirate: "Pirate captain portrait on a tall ship deck at sunset, dark coat with brass buttons, sea behind, photorealistic",

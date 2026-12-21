@@ -223,6 +223,8 @@ describe("public generator slice 1", () => {
     expect(freeRecipePrompt("undress")).toBeNull();
     expect(freeRecipePrompt(null)).toBeNull();
     expect(freeRecipePrompt("evil_custom")).toBeNull();
+    expect(freeRecipePrompt("couple")).toContain("Exactly two adult people in the frame");
+    expect(freeRecipePrompt("couple")).toContain("person from the input photo, unchanged");
   });
 
   it("free presets: identity locked server-side, outfits gender-neutral", async () => {
