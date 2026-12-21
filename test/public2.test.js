@@ -28,6 +28,8 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("платный образ");
     expect(html).not.toContain("бесплатно: ");
     expect(html).not.toContain("class=price");
+    expect(html).not.toContain("paidOnly");
+    expect(html).not.toContain("только платный");
     expect(html).not.toContain("2 бесплатные генерации");
     expect(RECIPES).toHaveLength(21);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
@@ -193,6 +195,21 @@ describe("public generator slice 2", () => {
       expect(jobs).toBe(0);
       expect(pub.getBalances(sql, u.id).free_generations.available).toBe(3);
     });
+  });
+
+  it("all looks free: previously paid-only fireplace passes free path", async () => {
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 3003, first_name: "F" }) }, "pubtoken");
+    const testEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken" };
+    const res = await handlePublicApi(new Request("https://x/public/api/generations", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ recipeId: "fireplace", resource: "free_rolling", imageDataUrl: null, hasPhoto: false }),
+    }), testEnv, new URL("https://x/public/api/generations"), null);
+    expect(res.status).toBe(202);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.job.kind).toBe("free_signed");
+    expect(body.job.recipe_id).toBe("fireplace");
   });
 
   it("processing crash lands in journal as coded definite failure, refunded", async () => {

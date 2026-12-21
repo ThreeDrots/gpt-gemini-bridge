@@ -30,9 +30,8 @@ export const FREE_RECIPES = {
   teacher_full: "Full-length elegant teacher with glasses, silk blouse and tailored trousers, standing by a bookshelf, photorealistic",
 };
 
-// Full-length / couple cards are paid-only by design (free 512 square
-// would crop them); the server rejects them on the free path.
-export const PAID_ONLY_RECIPES = new Set(["fireplace", "rooftop", "couple", "teacher_full"]);
+// All cards are available on the free path (Cap, 2026-12-21): paid
+// levels buy quality and size, not access to a look.
 
 export function freeRecipePrompt(recipeId) {
   const preset = FREE_RECIPES[recipeId];
