@@ -523,5 +523,14 @@ export const MIGRATIONS = [
       if (!cols.includes('pair_consent_confirmed')) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN pair_consent_confirmed INTEGER;`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (24, 'v24_pair_consent_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ pairConsentConfirmed: true }), migrationNow);
     }
+  },
+  {
+    version: 25,
+    apply(sql, migrationNow) {
+      // Assistant provider journal: which provider in the Groq ->
+      // OpenRouter -> Gemini chain answered, for pool diagnostics.
+      sql.exec(`CREATE TABLE IF NOT EXISTS pub_assistant_log (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, source TEXT, event_id TEXT, provider TEXT, model TEXT, outcome TEXT NOT NULL, error_code TEXT, created_at INTEGER NOT NULL);`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (25, 'v25_assistant_provider_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ chain: ['groq', 'openrouter', 'gemini'] }), migrationNow);
+    }
   }
 ];

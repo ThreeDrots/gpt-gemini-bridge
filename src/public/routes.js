@@ -8,7 +8,7 @@ import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tar
 import { freeRecipePrompt, IDENTITY_PROMPT, TWO_PHOTO_IDENTITY_PROMPT, twoPhotoPrompt, isMaxOnlyRecipe, maxRecipePrompt } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
-import { assistantAvailable, askAssistant } from "./assistant.js";
+import { assistantAvailable, askAssistant, cannedAssistantReply } from "./assistant.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
@@ -238,6 +238,8 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (path === "/assistant" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "assistant", 20); if (limited) return limited;
       if (typeof body.message !== "string" || !body.message.trim()) return json({ ok: false, error_code: "validation_error" }, 400);
+      const canned = cannedAssistantReply(body.message, body.mode === "prompt" ? "prompt" : "chat");
+      if (canned) { const { balances } = await publicCall(env, "balances", { ownerId }); return json({ ok: true, text: canned, canned: true, balances }); }
       if (!assistantAvailable(env)) return json({ ok: false, error_code: "assistant_unavailable" }, 503);
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey || crypto.randomUUID();
       const reserved = await publicCall(env, "reserveAssistant", { ownerId, idempotencyKey });
@@ -245,7 +247,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       let answer;
       try { answer = await askAssistant({ env, message: body.message.slice(0, 2000), mode: body.mode === "prompt" ? "prompt" : "chat" }); }
       catch (e) { await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: false }).catch(() => null); throw e; }
-      const settled = await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: answer.outcome === "success" });
+      const settled = await publicCall(env, "settleAssistant", { ownerId, source: reserved.source, eventId: reserved.eventId, success: answer.outcome === "success", provider: answer.provider || null, model: answer.model || null, errorCode: answer.errorCode || null });
       if (answer.outcome !== "success") return json({ ok: false, error_code: answer.errorCode, balances: settled.balances }, 502);
       return json({ ok: true, text: answer.text, balances: settled.balances });
     }

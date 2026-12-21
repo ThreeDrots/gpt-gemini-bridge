@@ -4,7 +4,7 @@ import worker from "../src/worker.js";
 import * as pub from "../src/public/store.js";
 import { validateUpload } from "../src/public/upload.js";
 import { storeGenerationOutput } from "../src/public/storage.js";
-import { assistantAvailable, askAssistant } from "../src/public/assistant.js";
+import { assistantAvailable, askAssistant, cannedAssistantReply } from "../src/public/assistant.js";
 import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
 import { handlePublicApi, processGenerationJob } from "../src/public/routes.js";
 import { signInitDataForTest } from "../src/public/init-data.js";
@@ -165,6 +165,65 @@ describe("public generator slice 2", () => {
       pub.settleAssistant(sql, { ownerId: u2.id, source: r.source, eventId: r.eventId, success: false, now: T0 });
       expect(pub.getBalances(sql, u2.id, T0).free_assistant_messages.available).toBe(10);
     });
+  });
+
+  it("assistant chain: groq -> openrouter -> gemini, skip missing keys", async () => {
+    const okResp = (text) => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: text } }] }) });
+    const errResp = (status) => ({ ok: false, status, json: async () => ({}) });
+    const envAll = { GROQ_API_KEY: "g", OPENROUTER_API_KEY: "o", GEMINI_API_KEY: "k" };
+    expect(assistantAvailable({ GROQ_API_KEY: "g" })).toBe(true);
+    expect(assistantAvailable({ OPENROUTER_API_KEY: "o" })).toBe(true);
+
+    // Groq answers first, others untouched.
+    let calls = [];
+    let r = await askAssistant({ env: envAll, message: "hi", fetchImpl: async (url, opts) => { calls.push([url, JSON.parse(opts.body).model]); return okResp("groq"); } });
+    expect(r).toMatchObject({ outcome: "success", text: "groq", provider: "groq", model: "openai/gpt-oss-20b" });
+    expect(calls).toEqual([["https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b"]]);
+
+    // Groq limit on both models -> OpenRouter free model answers.
+    calls = [];
+    r = await askAssistant({ env: envAll, message: "hi", fetchImpl: async (url, opts) => {
+      const model = JSON.parse(opts.body).model; calls.push([url, model, opts.headers["X-Title"] || null]);
+      return url.includes("groq.com") ? errResp(429) : okResp("openrouter");
+    } });
+    expect(r).toMatchObject({ outcome: "success", provider: "openrouter", model: "google/gemma-4-31b-it:free" });
+    expect(calls.map(c => c[1])).toEqual(["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "google/gemma-4-31b-it:free"]);
+    expect(calls[2][2]).toBe("Photo generator &Dr");
+
+    // Groq and OpenRouter down -> Gemini answers.
+    r = await askAssistant({ env: envAll, message: "hi", fetchImpl: async (url) => url.includes("generativelanguage") ? okResp("gemini") : errResp(503) });
+    expect(r).toMatchObject({ outcome: "success", provider: "gemini" });
+    expect(r.attempts.map(a => a.provider)).toEqual(["groq", "groq", "openrouter", "openrouter", "gemini"]);
+
+    // All down -> failure, and settle releases the reserved message.
+    r = await askAssistant({ env: envAll, message: "hi", fetchImpl: async () => errResp(429) });
+    expect(r.outcome).toBe("failure");
+    expect(r.errorCode).toBe("ASSISTANT_POOL_EXHAUSTED");
+    expect(r.provider).toBeNull();
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2007, T0);
+      const res = pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: "chain1", now: T0 });
+      pub.settleAssistant(sql, { ownerId: u.id, source: res.source, eventId: res.eventId, success: false, provider: null, errorCode: r.errorCode, now: T0 });
+      expect(pub.getBalances(sql, u.id, T0).free_assistant_messages.available).toBe(10);
+      const log = sql.exec(`SELECT provider, outcome FROM pub_assistant_log WHERE owner_user_id=?`, u.id).toArray();
+      expect(log).toEqual([{ provider: null, outcome: "failure" }]);
+    });
+
+    // No Groq/OpenRouter keys -> Gemini only, as before.
+    calls = [];
+    r = await askAssistant({ env: { GEMINI_API_KEY: "k" }, message: "hi", fetchImpl: async (url) => { calls.push(url); return okResp("only gemini"); } });
+    expect(r).toMatchObject({ outcome: "success", provider: "gemini" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("generativelanguage.googleapis.com");
+  });
+
+  it("assistant canned replies: no model, typical questions only", () => {
+    expect(cannedAssistantReply("Привет!")).toContain("помощник");
+    expect(cannedAssistantReply("как пользоваться?")).toContain("Как пользоваться");
+    expect(cannedAssistantReply("сколько стоит max?")).toContain("13 кредитов");
+    expect(cannedAssistantReply("какие лимиты бесплатно?")).toContain("3 генерации и 10 сообщений");
+    expect(cannedAssistantReply("придумай образ пирата на закате")).toBeNull();
+    expect(cannedAssistantReply("привет", "prompt")).toBeNull();
   });
 
   it("rate limit per user bucket", async () => {

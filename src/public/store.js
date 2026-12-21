@@ -362,7 +362,13 @@ export function reserveAssistant(sql, { ownerId, idempotencyKey, now = Date.now(
   }
   return { error: "insufficient_resource", status: 409, next_return_at: free.next_return_at };
 }
-export function settleAssistant(sql, { ownerId, source, eventId, success, now = Date.now() }) {
+export function settleAssistant(sql, { ownerId, source, eventId, success, provider = null, model = null, errorCode = null, now = Date.now() }) {
+  // Journal which provider answered (or that all failed); a message is
+  // consumed only on a delivered answer, released otherwise.
+  try {
+    sql.exec(`INSERT INTO pub_assistant_log (id, owner_user_id, source, event_id, provider, model, outcome, error_code, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      uid("asstlog"), ownerId, source || null, eventId || null, provider, model, success ? 'success' : 'failure', errorCode, now);
+  } catch { /* journal must not break settlement on pre-v25 stores */ }
   if (source === "free_rolling") {
     if (success) sql.exec(`UPDATE pub_rolling_events SET status='consumed', consumed_at=?, returns_at=? WHERE id=? AND status='reserved'`, now, now + ROLLING_WINDOW_MS, eventId);
     else sql.exec(`UPDATE pub_rolling_events SET status='released', released_at=? WHERE id=? AND status='reserved'`, now, eventId);
