@@ -13,9 +13,14 @@ export const PACKAGES = {
 export const MODELS = {
   // Free tier: Cloudflare Workers AI, 10,000 neurons/day free.
   free: { provider: "cloudflare", model: "@cf/black-forest-labs/flux-2-klein-4b", costUsd: 0 },
-  // Paid tier switch point. Candidates after quality test (not yet done):
-  // Pruna P-Image-2 (Replicate, ~$0.014-0.045) / Muse Image 2 (~$0.01).
-  // Do not switch blindly: test face/quality first, then change primary.
-  primary: { provider: "replicate", model: "bytedance/seedream-4", costUsd: 0.03 },
-  fallback: { provider: "replicate", model: "google/nano-banana-2-lite", costUsd: 0.034 },
 };
+// Paid levels share the existing photo-credit resource; Stars packages
+// above are unchanged and do not price quality/max separately yet.
+export const PAID_LEVELS = {
+  quality: { level: "quality", provider: "replicate", model: "prunaai/p-image-2", mode: "quality", costUsd: 0.007, width: 1216, height: 1632, seconds: "3–4" },
+  max: { level: "max", provider: "replicate", model: "prunaai/p-image-2", mode: "max", costUsd: 0.0225, width: 1216, height: 1632, seconds: "11–15" },
+};
+export function resolvePaidLevel(level) {
+  if (level === undefined || level === null || level === "") return PAID_LEVELS.quality;
+  return PAID_LEVELS[level] || null;
+}

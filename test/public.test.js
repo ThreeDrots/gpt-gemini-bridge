@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { env, runInDurableObject } from "cloudflare:test";
 import { verifyInitData, signInitDataForTest } from "../src/public/init-data.js";
-import { shouldFallback, generateWithFallback } from "../src/public/replicate.js";
+import { generatePaid } from "../src/public/replicate.js";
+import { PAID_LEVELS, resolvePaidLevel } from "../src/public/tariffs.js";
 import * as pub from "../src/public/store.js";
 import { isBoss, runFluxFree } from "../src/public/flux.js";
 import { freeRecipePrompt, FREE_RECIPES, IDENTITY_PROMPT } from "../src/public/recipes.js";
@@ -30,7 +31,7 @@ describe("public generator slice 1", () => {
       const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
       expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "dog", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h2", now: T0 }).error).toBe("idempotency_conflict");
-      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/1.jpg", model: "bytedance/seedream-4", now: T0 });
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/1.jpg", model: "prunaai/p-image-2:quality", now: T0 });
       expect(done.job.status).toBe("ready");
       expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("signed_preview");
       const b = pub.getBalances(sql, u.id, T0);
@@ -104,22 +105,40 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("fallback policy: only definite technical failure, never moderated/unknown", async () => {
-    expect(shouldFallback("definite_failure")).toBe(true);
-    expect(shouldFallback("moderated")).toBe(false);
-    expect(shouldFallback("unknown")).toBe(false);
+  it("pruna levels: quality/max explicit, moderated never switches, invalid rejected", async () => {
+    expect(Object.keys(PAID_LEVELS)).toEqual(["quality", "max"]);
+    expect(resolvePaidLevel("seedream")).toBeNull();
+    const bodies = [];
+    const fetchImpl = async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p1", status: "failed", error: "content moderation blocked" }) }; };
+    const moderated = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "x", imageUrl: "data:image/jpeg;base64,AA==", fetchImpl });
+    expect(moderated.outcome).toBe("moderated"); expect(moderated.attempts).toBe(1); expect(bodies).toHaveLength(1);
+    expect(bodies[0].url).toContain("prunaai/p-image-2");
+    expect(bodies[0].body.input).toMatchObject({ mode: "quality", aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true, images: ["data:image/jpeg;base64,AA=="] });
+    const max = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "max", prompt: "x", fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p2", status: "succeeded", output: "https://img/max.jpg" }) }; } });
+    expect(max.outcome).toBe("success"); expect(max.model).toBe("prunaai/p-image-2:max"); expect(bodies[1].body.input.mode).toBe("max");
     let calls = 0;
-    const moderated = await generateWithFallback({
-      env: { REPLICATE_API_TOKEN: "t" }, prompt: "x",
-      fetchImpl: async () => { calls++; return { ok: true, status: 200, json: async () => ({ id: "p1", status: "failed", error: "NSFW content flagged" }) }; },
+    const invalid = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "banana", prompt: "x", fetchImpl: async () => { calls++; } });
+    expect(invalid.errorCode).toBe("PAID_LEVEL_INVALID"); expect(calls).toBe(0);
+    const timeout = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "x", fetchImpl: async () => { throw new Error("timeout"); } });
+    expect(timeout.outcome).toBe("unknown"); expect(timeout.attempts).toBe(1);
+  });
+
+  it("paid level stored, invalid rejected, moderation refunds credit", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 2005, T0);
+      const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 });
+      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 10, telegramPaymentChargeId: "charge_pruna", now: T0 });
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "seedream", idempotencyKey: "badlevel", requestHash: "h", now: T0 }).error).toBe("paid_level_invalid");
+      const q = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
+      expect(q.job.paid_level).toBe("quality");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      pub.claimGeneration(sql, { jobId: q.job.id, claimToken: "ctq", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: q.job.id, claimToken: "ctq", outcome: "moderated", errorCode: "MODERATION_REJECTED", model: "prunaai/p-image-2:quality", now: T0 });
+      expect(done.refunded).toBe(true);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(1);
+      const m = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "mlevel", requestHash: "h", now: T0 });
+      expect(m.job.paid_level).toBe("max");
     });
-    expect(moderated.outcome).toBe("moderated"); expect(calls).toBe(1);
-    calls = 0;
-    const timeout = await generateWithFallback({
-      env: { REPLICATE_API_TOKEN: "t" }, prompt: "x",
-      fetchImpl: async () => { calls++; throw new Error("timeout"); },
-    });
-    expect(timeout.outcome).toBe("unknown"); expect(calls).toBe(1);
   });
 
   it("boss flag: unlimited free and paid, no reserve consumed", async () => {

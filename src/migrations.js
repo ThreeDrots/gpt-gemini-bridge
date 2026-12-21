@@ -472,5 +472,13 @@ export const MIGRATIONS = [
       addCol('input_hash', 'TEXT');
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (20, 'v20_generation_input_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ inputBytes: true, inputHash: true }), migrationNow);
     }
+  },
+  {
+    version: 21,
+    apply(sql, migrationNow) {
+      const cols = sql.exec(`PRAGMA table_info(pub_generation_jobs)`).toArray().map(r => r.name);
+      if (!cols.includes('paid_level')) sql.exec(`ALTER TABLE pub_generation_jobs ADD COLUMN paid_level TEXT;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (21, 'v21_pruna_paid_levels', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ paidLevels: ['quality', 'max'], model: 'prunaai/p-image-2' }), migrationNow);
+    }
   }
 ];

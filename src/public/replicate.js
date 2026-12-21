@@ -1,9 +1,7 @@
-import { MODELS } from "./tariffs.js";
+import { resolvePaidLevel } from "./tariffs.js";
 // Outcome classes: success | definite_failure | moderated | unknown.
 // Timeout/network/5xx after send = unknown: reserve held, NO fallback,
-// NO auto-retry. Fallback (Banana) only after confirmed terminal
-// technical failure, never to bypass a moderation refusal.
-export function shouldFallback(outcome) { return outcome === "definite_failure"; }
+// NO auto-retry, and never a silent quality -> max switch.
 
 export function classifyReplicate(status, body) {
   const text = JSON.stringify(body || {}).toLowerCase();
@@ -12,10 +10,10 @@ export function classifyReplicate(status, body) {
   return "unknown";
 }
 
-export async function runReplicateModel({ env = {}, model, prompt, imageUrl = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
+export async function runReplicateModel({ env = {}, model, mode, prompt, imageUrl = null, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
   if (!env.REPLICATE_API_TOKEN) return { outcome: "definite_failure", errorCode: "REPLICATE_TOKEN_MISSING" };
-  const input = { prompt, aspect_ratio: "3:4" };
-  if (imageUrl) input.image_input = [imageUrl];
+  const input = { prompt, mode, aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true };
+  if (imageUrl) input.images = [imageUrl];
   let response;
   try {
     response = await fetchImpl(`https://api.replicate.com/v1/models/${model}/predictions`, {
@@ -44,11 +42,9 @@ export async function runReplicateModel({ env = {}, model, prompt, imageUrl = nu
   return { outcome: "unknown", errorCode: "PROVIDER_STILL_RUNNING_UNKNOWN", providerRequestId };
 }
 
-export async function generateWithFallback(args) {
-  const primary = await runReplicateModel({ ...args, model: MODELS.primary.model });
-  if (primary.outcome === "success" || !shouldFallback(primary.outcome)) {
-    return { ...primary, model: MODELS.primary.model, attempts: 1 };
-  }
-  const fallback = await runReplicateModel({ ...args, model: MODELS.fallback.model });
-  return { ...fallback, model: MODELS.fallback.model, attempts: 2, primaryErrorCode: primary.errorCode };
+export async function generatePaid({ level, ...args }) {
+  const paid = resolvePaidLevel(level);
+  if (!paid) return { outcome: "definite_failure", errorCode: "PAID_LEVEL_INVALID", model: null, attempts: 0 };
+  const result = await runReplicateModel({ ...args, model: paid.model, mode: paid.mode });
+  return { ...result, model: `${paid.model}:${paid.mode}`, attempts: 1 };
 }

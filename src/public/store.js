@@ -1,7 +1,7 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, FREE_POOL_NEURONS_PER_DAY, FREE_GENERATION_NEURONS, BOSS_PAID_DAILY_LIMIT_DEFAULT } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, FREE_POOL_NEURONS_PER_DAY, FREE_GENERATION_NEURONS, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
 import { signatureOverlayPlan } from "./signature.js";
 
 const uid = (p) => `${p}_${crypto.randomUUID()}`;
@@ -77,12 +77,14 @@ function consumeFreePool(sql, jobId) {
 
 // Reserve one generation. resource: free_rolling | paid. Idempotent by
 // (owner, idempotency_key); same key + other hash = conflict.
-export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, now = Date.now() }) {
+export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
     return { ok: true, job: existing, cached: true };
   }
+  const paid = resource === "paid" ? resolvePaidLevel(paidLevel) : null;
+  if (resource === "paid" && !paid) return { error: "paid_level_invalid", status: 400 };
   // Boss flag (server-side allowlist): unlimited, no reserve rows.
   // kind still follows the requested resource; resource_kind='boss'
   // makes release/consume no-ops.
@@ -94,9 +96,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     }
     const jobId = uid("job");
     if (resource === "free_rolling" && !reserveFreePool(sql, jobId, now)) return { error: "free_pool_exhausted", status: 429 };
-    sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash)
-      VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?)`,
-      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null);
+    sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level)
+      VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`,
+      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null);
     return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
   }
   if (resource === "free_rolling") {
@@ -108,9 +110,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   } else return { error: "resource_choice_required", status: 400, balances: getBalances(sql, ownerId, now) };
 
   const jobId = uid("job");
-  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash)
-    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?)`,
-    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null);
+  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level)
+    VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)`,
+    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null);
   if (resource === "free_rolling") {
     if (!reserveFreePool(sql, jobId, now)) {
       sql.exec(`DELETE FROM pub_generation_jobs WHERE id=?`, jobId);
