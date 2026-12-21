@@ -47,6 +47,8 @@ describe("public generator slice 2", () => {
     expect(html).toContain("lookOverlay");
     expect(html).toContain("Пример образа. Твоё лицо сохраняется");
     expect(html).toContain("lookCaption");
+    expect(html).toContain("Опиши образ или выбери рецепт выше");
+    expect(html.indexOf("Опиши образ или выбери рецепт выше")).toBeLessThan(html.indexOf("⬆ Выбрать фото"));
     expect(html).toContain("lookClose");
     expect(html).toContain("Выбрать этот образ");
     expect(html).toContain("openLook(Number(el.dataset.idx))");

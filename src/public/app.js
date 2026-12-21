@@ -64,10 +64,10 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 <div class="popHead"><h3>Популярные образы</h3><a href="#" onclick="document.getElementById('catalogHead').scrollIntoView({behavior:'smooth'});return false">Смотреть все ›</a></div><div class="lookNote">Пример образа. Твоё лицо сохраняется</div><div class="grid3" id="mainGrid"></div><h3 id="catalogHead" style="font-family:Georgia,serif;font-size:22px">Ещё образы</h3><div class="row" id="catalog"></div>
 <div class="card">
 <label class="muted">Твоё фото (необязательно) · после генерации не храним без согласия</label>
-<label class="ghost" style="display:block;text-align:center;padding:14px;border-radius:14px;cursor:pointer">Выбрать фото<input type="file" id="photo" accept="image/jpeg,image/png,image/webp" style="display:none"></label>
+<textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт выше"></textarea>
+<label class="ghost" style="display:block;text-align:center;padding:14px;margin-top:10px;border:1px solid var(--gold);border-radius:14px;cursor:pointer;font-weight:700">⬆ Выбрать фото<input type="file" id="photo" accept="image/jpeg,image/png,image/webp" style="display:none"></label>
 <div id="photoName" class="muted"></div><div id="photoPreviewWrap" style="display:none;margin:10px 0;text-align:center"><img id="photoPreview" alt="Твоё загруженное фото" style="width:180px;height:225px;object-fit:cover;border-radius:16px;border:2px solid var(--gold)"><div class="muted" style="margin:6px 0">✓ Это твоё фото — лицо сохранится</div><button type="button" id="photoClear" class="ghost" style="padding:10px 16px;font-size:14px">Убрать фото</button></div>
-<label class="muted">Или опиши образ своими словами</label>
-<textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт ниже"></textarea><div id="modeBadge" class="muted" style="margin:6px 0;color:var(--gold)">Режим: Свой текст</div>
+<div id="modeBadge" class="muted" style="margin:6px 0;color:var(--gold)">Режим: Свой текст</div>
 <label class="muted">Какое фото создаём</label>
 <select id="resource" style="width:100%;padding:12px;border-radius:14px;background:var(--card);color:var(--text)">
 <option value="free_rolling">Бесплатный FLUX · 512×512, с подписью</option>
