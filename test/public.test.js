@@ -226,7 +226,7 @@ describe("public generator slice 1", () => {
 
   it("free presets: identity locked server-side, outfits gender-neutral", async () => {
     const ids = Object.keys(FREE_RECIPES);
-    expect(ids).toHaveLength(12);
+    expect(ids).toHaveLength(20);
     for (const id of ids) {
       const prompt = freeRecipePrompt(id);
       expect(prompt.startsWith(IDENTITY_PROMPT)).toBe(true);

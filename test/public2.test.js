@@ -23,8 +23,17 @@ describe("public generator slice 2", () => {
     const html = await app.text();
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
-    expect(html).toContain("Вечер у камина");
-    expect(RECIPES).toHaveLength(12);
+    expect(html).toContain("mainGrid");
+    expect(html).toContain("/public/img/cover.jpg");
+    expect(RECIPES).toHaveLength(21);
+    expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
+    for (const r of RECIPES) {
+      const img = await worker.fetch(new Request("https://x" + r.img), {});
+      expect(img.status).toBe(200);
+      expect(img.headers.get("Content-Type")).toContain("image/jpeg");
+    }
+    const cover = await worker.fetch(new Request("https://x/public/img/cover.jpg"), {});
+    expect(cover.status).toBe(200);
     for (const path of ["/public/terms", "/public/privacy"]) {
       const page = await worker.fetch(new Request(`https://x${path}`), {});
       expect(page.status).toBe(200);

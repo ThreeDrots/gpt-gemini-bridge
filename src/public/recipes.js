@@ -19,8 +19,20 @@ export const FREE_RECIPES = {
   fitness: "Athletic sportswear, training pose, bright premium gym, photorealistic",
   business: "Confident business portrait, tailored blazer and shirt, panoramic office, photorealistic",
   rooftop: "Rooftop cocktail, elegant evening outfit, cocktail glass, city at sunset, photorealistic",
-  couple: "On a sofa with cocoa mugs, knitted sweater, decorated Christmas tree, golden garlands, photorealistic",
+  couple: "Romantic adult couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant outfits, photorealistic",
+  bar: "Elegant cocktail bar, burgundy velvet evening outfit, cocktail glass, warm bokeh lights, confident smile, photorealistic",
+  viking: "Viking warrior portrait, fur-trimmed leather armor, snowy fjord and mountains behind, photorealistic",
+  pirate: "Pirate captain portrait on a tall ship deck at sunset, dark coat with brass buttons, sea behind, photorealistic",
+  suit: "Confident portrait in a tailored dark suit and tie, premium office with panoramic city windows, photorealistic",
+  teacher: "Elegant teacher with glasses, silk blouse, holding a book, warm library light, photorealistic",
+  winter_street: "Winter evening street, cream coat over burgundy velvet outfit, snowflakes, vintage street lamp, cozy festive mood, photorealistic",
+  new_year_rooftop: "New Year rooftop at midnight, emerald velvet evening outfit, champagne glass, fireworks and city lights, joyful smile, photorealistic",
+  teacher_full: "Full-length elegant teacher with glasses, silk blouse and tailored trousers, standing by a bookshelf, photorealistic",
 };
+
+// Full-length / couple cards are paid-only by design (free 512 square
+// would crop them); the server rejects them on the free path.
+export const PAID_ONLY_RECIPES = new Set(["fireplace", "rooftop", "couple", "teacher_full"]);
 
 export function freeRecipePrompt(recipeId) {
   const preset = FREE_RECIPES[recipeId];

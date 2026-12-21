@@ -20,6 +20,7 @@ import { defaultWorkerIds, parseRouting } from "./workers.js";
 import { sendTelegramMessage } from "./telegram.js";
 import { handlePublicWebhook, handlePublicApi } from "./public/routes.js";
 import { appHtml, legalHtml } from "./public/app.js";
+import { showcaseImageResponse } from "./public/images.js";
 
 export { ThreeDrotsCoordinator };
 
@@ -332,6 +333,8 @@ export default {
     if (url.pathname === "/public/app" || url.pathname === "/public/app/") {
       return new Response(appHtml(), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
     }
+    const imgMatch = url.pathname.match(/^\/public\/img\/([a-z0-9-]+)\.jpg$/);
+    if (imgMatch) return showcaseImageResponse(imgMatch[1]);
     if (url.pathname === "/public/terms" || url.pathname === "/public/privacy") {
       return new Response(legalHtml(url.pathname.endsWith("terms") ? "terms" : "privacy"), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
