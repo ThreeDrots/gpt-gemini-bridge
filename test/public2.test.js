@@ -28,6 +28,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Второе фото для пары");
     expect(html).toContain("с его согласия");
     expect(html).toContain("secondImageDataUrl");
+    expect(html).toContain("(можно создать пару из двух фото)");
     expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).not.toContain("платный образ");
     expect(html).not.toContain("бесплатно: ");
