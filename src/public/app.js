@@ -21,12 +21,6 @@ export const RECIPES = [
   { id: "street_fashion", title: "Уличная мода", section: "catalog", prompt: "Street fashion portrait, black leather jacket, plain t-shirt, jeans, evening city neon, wet asphalt, photorealistic", img: "/public/img/street.jpg" },
   { id: "teacher_full", title: "Учительница в полный рост", section: "catalog", prompt: "Full-length elegant teacher with glasses, silk blouse and tailored trousers, standing by a bookshelf, photorealistic", img: "/public/img/teacher-full.jpg" },
   { id: "resort", title: "Курорт у моря", section: "catalog", prompt: "White summer outfit, seaside resort at sunset, sea breeze, golden light, photorealistic", img: "/public/img/resort.jpg" },
-  { id: "suit", title: "Костюм", section: "catalog", prompt: "Confident portrait in a tailored dark suit and tie, premium office with panoramic city windows, photorealistic", img: "/public/img/suit-kap.jpg" },
-  { id: "pirate", title: "Пират", section: "catalog", prompt: "Pirate captain portrait on a tall ship deck at sunset, dark coat with brass buttons, sea behind, photorealistic", img: "/public/img/pirate-kap.jpg" },
-  { id: "viking", title: "Викинг", section: "catalog", prompt: "Viking warrior portrait, fur-trimmed leather armor, snowy fjord and mountains behind, photorealistic", img: "/public/img/viking-friend2.jpg" },
-  { id: "pirate", title: "Пират", section: "catalog", prompt: "Pirate captain portrait on a tall ship deck at sunset, dark coat with brass buttons, sea behind, photorealistic", img: "/public/img/pirate-friend2.jpg" },
-  { id: "viking", title: "Викинг", section: "catalog", prompt: "Viking warrior portrait, fur-trimmed leather armor, snowy fjord and mountains behind, photorealistic", img: "/public/img/viking-third.jpg" },
-  { id: "suit", title: "Костюм", section: "catalog", prompt: "Confident portrait in a tailored dark suit and tie, premium office with panoramic city windows, photorealistic", img: "/public/img/suit-third.jpg" },
 ];
 
 export function appHtml() {
