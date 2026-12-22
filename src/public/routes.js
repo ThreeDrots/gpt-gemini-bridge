@@ -142,7 +142,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   if (session.error) return json({ ok: false, error_code: session.error }, session.status);
   const ownerId = session.user.id;
   try {
-    if (path === "/stats") return json({ ok: true, ...(await publicCall(env, "stats", {})) });
+    if (path === "/stats") { if (!isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "not_found" }, 404); return json({ ok: true, ...(await publicCall(env, "stats", {})) }); }
     if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances, is_boss: isBoss(env, session.verified.telegramUserId) });
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);
