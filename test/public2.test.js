@@ -53,7 +53,7 @@ describe("public generator slice 2", () => {
     expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["romantic_evening","couple"]);
     expect(RECIPES.filter(r => r.section === "catalog")[0].id).toBe("romantic_evening");
     expect(RECIPES.find(r => r.id === "romantic_evening").maxOnly).toBe(true);
-    expect(RECIPES.filter(r => !r.pair)).toHaveLength(20);
+    expect(RECIPES.filter(r => !r.pair)).toHaveLength(14);
     expect(html).toContain("r.pair?");
     expect(html).not.toContain('r.id==="couple"');
     // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
@@ -68,7 +68,7 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("paidOnly");
     expect(html).not.toContain("только платный");
     expect(html).not.toContain("2 бесплатные генерации");
-    expect(RECIPES).toHaveLength(22);
+    expect(RECIPES).toHaveLength(16);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
     for (const r of RECIPES) {
       const img = await worker.fetch(new Request("https://x" + r.img), {});
