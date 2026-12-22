@@ -163,7 +163,7 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   }
   // success
   consumeReserve(sql, job, now);
-  const expires = now + 30 * 24 * 3600 * 1000;
+  const expires = now + 180 * 24 * 3600 * 1000;
   if (job.kind === "free_signed") {
     sql.exec(`INSERT INTO pub_photo_assets (id, owner_user_id, generation_job_id, kind, status, object_key, overlay_plan, expires_at, created_at, storage_provider, signature_status)
       VALUES (?,?,?,'clean_original','sealed',?,NULL,?,?,?,?)`, uid("asset"), job.owner_user_id, jobId, outputUrl, expires, now, storageProvider, signatureStatus);
