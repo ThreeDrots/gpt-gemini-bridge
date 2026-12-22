@@ -163,7 +163,7 @@ export function finishGeneration(sql, { jobId, claimToken = null, outcome, outpu
   }
   // success
   consumeReserve(sql, job, now);
-  const expires = now + (job.kind === "free_signed" ? 30 : 180) * 24 * 3600 * 1000;
+  const expires = now + 30 * 24 * 3600 * 1000;
   if (job.kind === "free_signed") {
     sql.exec(`INSERT INTO pub_photo_assets (id, owner_user_id, generation_job_id, kind, status, object_key, overlay_plan, expires_at, created_at, storage_provider, signature_status)
       VALUES (?,?,?,'clean_original','sealed',?,NULL,?,?,?,?)`, uid("asset"), job.owner_user_id, jobId, outputUrl, expires, now, storageProvider, signatureStatus);
@@ -213,14 +213,15 @@ export function galleryAssets(sql, ownerId, jobId = null) {
   const stale = all(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND status IN ('unknown','running','queued') AND created_at < ?`, ownerId, Date.now() - 3*60*1000);
   for (const job of stale) { releaseReserve(sql, job, Date.now()); sql.exec(`UPDATE pub_generation_jobs SET status='failed_definite', error_code='stale_refunded', finished_at=? WHERE id=?`, Date.now(), job.id); }
   const rows = jobId
-    ? all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND generation_job_id=? AND status='available' ORDER BY created_at`, ownerId, jobId)
-    : all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND status='available' ORDER BY created_at DESC LIMIT 100`, ownerId);
+    ? all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND generation_job_id=? AND status='available' AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at`, ownerId, jobId, Date.now())
+    : all(sql, `SELECT * FROM pub_photo_assets WHERE owner_user_id=? AND status='available' AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC LIMIT 100`, ownerId, Date.now());
   return rows.map(r => ({ id: r.id, kind: r.kind, generation_job_id: r.generation_job_id, url: "/public/api/photo/" + r.id, overlay_plan: r.overlay_plan ? JSON.parse(r.overlay_plan) : null, expires_at: r.expires_at, created_at: r.created_at, signature_status: r.signature_status || null }));
 }
 export function getAssetForOwner(sql, ownerId, assetId) {
   const asset = one(sql, `SELECT * FROM pub_photo_assets WHERE id=?`, assetId);
   if (!asset || asset.owner_user_id !== ownerId) return { error: "forbidden_owner", status: 403 };
   if (asset.kind === "clean_original" && asset.status === "sealed") return { error: "forbidden_owner", status: 403 };
+  if (asset.expires_at && asset.expires_at <= Date.now()) return { error: "asset_expired", status: 410 };
   return { ok: true, asset };
 }
 
