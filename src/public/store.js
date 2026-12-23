@@ -1,7 +1,7 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_FLOW_DAILY_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
 import { signatureOverlayPlan } from "./signature.js";
 
 const uid = (p) => `${p}_${crypto.randomUUID()}`;
@@ -112,6 +112,9 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   if (resource === "free_rolling") {
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
+    const dayStart = Date.parse(utcDay(now) + "T00:00:00Z");
+    const flowUsed = one(sql, `SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE resource_kind='free_rolling' AND created_at>=? AND status NOT IN ('failed_definite','moderated')`, dayStart)?.n ?? 0;
+    if (flowUsed >= FREE_FLOW_DAILY_LIMIT) return { error: "free_flow_daily_limit", status: 429, limit: FREE_FLOW_DAILY_LIMIT, credits_required: generationCredits(inputCount) };
   } else if (resource === "paid") {
     // Server-side price: ordinary photo 10, pair from two photos 12.
     // An existing referral ticket still covers one Muse generation

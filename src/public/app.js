@@ -3,27 +3,248 @@
 // Main showcase approved 2026-12-21: wide cover + fixed 3x3 grid,
 // remaining samples in the catalog feed below. Main never rotates.
 // Sample photos are served by the worker at /public/img/<name>.jpg.
-export const COVER_IMG = "/public/img/cover.jpg?v=3";
+export const COVER_IMG = "/public/img/cover.jpg?v=4";
 export const RECIPES = [
-  { id: "new_year_red_velvet", title: "Новый год · красный бархат", section: "main", pos: 0, prompt: "Elegant adult woman in a red velvet evening dress sitting calmly in a cream armchair beside a decorated Christmas tree, champagne glass held low in both hands, warm window light, festive table nearby, large clearly visible face, natural relaxed pose, photorealistic", img: "/public/img/new-year-red-velvet.jpg" },
-  { id: "new_year_white_bow", title: "Новый год · белое платье", section: "main", pos: 0, prompt: "Elegant adult woman in an ivory satin evening gown with a large bow at the back and long gloves, standing beside a flocked white and gold Christmas tree near a fireplace and mirror, plain gift boxes without logos or text, large clearly visible face, natural pose, photorealistic", img: "/public/img/new-year-white-bow.jpg" },
-  { id: "new_year_couple_tree", title: "Новый год · пара у ёлки", section: "main", pos: 0, pair: true, prompt: "Exactly two adult people in the frame, no more and no fewer: the person from the input photo, unchanged in face, gender, age, beard and hairstyle, sitting together with one invented adult romantic partner on a cream sofa beside a decorated Christmas tree, woman in a red velvet evening dress, man in a dark suit and white shirt, his arm around her shoulders, champagne glasses held low, both faces large and clearly visible, calm natural pose, photorealistic", img: "/public/img/new-year-couple-tree.jpg" },
-  { id: "fireplace", title: "Камин", section: "main", pos: 10, prompt: "Cozy evening by fireplace, oversized cream knitted sweater, glass of wine, warm firelight, photorealistic", img: "/public/img/fireplace.jpg" },
-  { id: "rooftop", title: "Крыша", section: "main", pos: 0, prompt: "Rooftop cocktail, elegant black satin evening outfit, cocktail glass, city at sunset, photorealistic", img: "/public/img/rooftop.jpg" },
-  { id: "bar", title: "Бар", section: "main", pos: 0, prompt: "Elegant cocktail bar, burgundy velvet evening outfit, cocktail glass, warm bokeh lights, confident smile, photorealistic", img: "/public/img/bar.jpg" },
-  { id: "viking", title: "Викинг", section: "main", pos: 38, prompt: "Viking warrior portrait, fur-trimmed leather armor, snowy fjord and mountains behind, photorealistic", img: "/public/img/viking-kap.jpg" },
-  { id: "pirate", title: "Пират", section: "main", pos: 42, prompt: "Pirate captain portrait on a tall ship deck at sunset, dark coat with brass buttons, sea behind, photorealistic", img: "/public/img/pirate-third.jpg" },
-  { id: "suit", title: "Костюм", section: "main", pos: 10, prompt: "Confident portrait in a tailored dark suit and tie, premium office with panoramic city windows, photorealistic", img: "/public/img/suit-friend2.jpg" },
-  { id: "business", title: "Деловая", section: "main", pos: 0, prompt: "Confident business portrait, tailored blazer, modern office, soft window light, photorealistic", img: "/public/img/business.jpg" },
-  { id: "fitness", title: "Фитнес", section: "main", pos: 0, prompt: "Athletic sportswear, training pose, bright premium gym, photorealistic", img: "/public/img/fitness.jpg" },
-  { id: "teacher", title: "Учительница", section: "main", pos: 0, prompt: "Elegant teacher with glasses, silk blouse, holding a book, warm library light, photorealistic", img: "/public/img/teacher.jpg" },
-  { id: "romantic_evening", title: "Романтический вечер", section: "catalog", pair: true, maxOnly: true, prompt: "Exactly two adult people in the frame, no more and no fewer: the woman in black lace lingerie and stockings sitting on a bed in a luxury hotel room at night, smiling with eyes closed, and the man in a white shirt sitting behind her, embracing her waist and kissing her cheek, candles and red roses beside the bed, warm lamp light, photorealistic", img: "/public/img/romantic-evening.jpg" },
-  { id: "new_year_rooftop", title: "Новый год на крыше", section: "catalog", prompt: "New Year rooftop at midnight, emerald velvet evening outfit, champagne glass, fireworks and city lights, joyful smile, photorealistic", img: "/public/img/new-year-curly.jpg" },
-  { id: "couple", title: "Пара у окна", section: "catalog", pair: true, prompt: "Exactly two adult people in the frame, no more and no fewer: the person from the input photo, unchanged in face, gender, age, beard and hairstyle, standing together with one invented adult romantic partner beside them, the two of them as a couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic", img: "/public/img/couple.jpg" },
-  { id: "winter_street", title: "Зимняя улица", section: "catalog", prompt: "Winter evening street, cream coat over burgundy velvet outfit, snowflakes, vintage street lamp, cozy festive mood, photorealistic", img: "/public/img/winter-street.jpg" },
-  { id: "street_fashion", title: "Уличная мода", section: "catalog", prompt: "Street fashion portrait, black leather jacket, plain t-shirt, jeans, evening city neon, wet asphalt, photorealistic", img: "/public/img/street.jpg" },
-  { id: "teacher_full", title: "Учительница в полный рост", section: "catalog", prompt: "Full-length elegant teacher with glasses, silk blouse and tailored trousers, standing by a bookshelf, photorealistic", img: "/public/img/teacher-full.jpg" },
-  { id: "resort", title: "Курорт у моря", section: "catalog", prompt: "White summer outfit, seaside resort at sunset, sea breeze, golden light, photorealistic", img: "/public/img/resort.jpg" },
+  {
+    "id": "new_year_red_velvet",
+    "title": "Новый год · красный бархат",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Elegant adult woman in a red velvet evening dress sitting calmly in a cream armchair beside a decorated Christmas tree, champagne glass held low in both hands, warm window light, large clearly visible face, natural relaxed pose, photorealistic",
+    "img": "/public/img/new-year-red-velvet.jpg",
+    "price": 10
+  },
+  {
+    "id": "new_year_white_bow",
+    "title": "Новый год · белое платье",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Elegant adult woman in an ivory satin evening gown with a large bow at the back and long gloves beside a flocked white and gold Christmas tree near a fireplace and mirror, plain gift boxes without logos, large clearly visible face, photorealistic",
+    "img": "/public/img/new-year-white-bow.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_red_dress",
+    "title": "Красное вечернее платье",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Chic red evening dress on an elegant hotel staircase, large clearly visible face, natural confident pose, photorealistic",
+    "img": "/public/img/girl-red-dress.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_business_selfie",
+    "title": "Деловое селфи",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Business suit selfie in a modern office, leaning naturally toward the camera, correct hands, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-business-selfie.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_beret",
+    "title": "Берет и корсет",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Black beret, black corset top with off-shoulder ribbons, wide grey trousers, white rose choker, stone railing and historic facade, face to camera, photorealistic",
+    "img": "/public/img/girl-beret.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_beach",
+    "title": "Пляж",
+    "category": "girls",
+    "section": "main",
+    "prompt": "White one-piece swimsuit on a real sunny beach, sea and sand, natural relaxed pose, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-beach.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_pink_shirt",
+    "title": "Розовая рубашка в кафе",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Pink shirt in a cozy cafe, natural smile, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-pink-shirt.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_tennis",
+    "title": "Теннис",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Women tennis outfit with racket on a tennis court, natural athletic pose, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-tennis.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_grey_dress",
+    "title": "Серое платье",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Light grey fitted mini dress on thin straps, small bright pink bag, city street, full length, photorealistic",
+    "img": "/public/img/girl-grey-dress.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_cat_mask",
+    "title": "Маска кошки",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Black cat mask with ears, black long-sleeve bodysuit, night bar with red neon and brick wall, photorealistic",
+    "img": "/public/img/girl-cat-mask.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_pattern_dress",
+    "title": "Платье с узором",
+    "category": "girls",
+    "section": "main",
+    "prompt": "White midi dress with small dark geometric pattern, dark blue striped cuffs and belt, beige bag, sunglasses raised on head, city street with flowers, photorealistic",
+    "img": "/public/img/girl-pattern-dress.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_winter_mountains",
+    "title": "Зима в горах",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Winter selfie in snowy mountains, warm winter outfit, bright daylight, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-winter-mountains.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_sweater_skirt",
+    "title": "Свитер и юбка",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Cream knitted sweater, dark green mini skirt, brown crossbody bag, beige ankle boots, city street, photorealistic",
+    "img": "/public/img/girl-sweater-skirt.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_white_knit",
+    "title": "Белый вязаный образ",
+    "category": "girls",
+    "section": "main",
+    "prompt": "White knitted sweater dress on a light couch, head toward camera looking at camera, cozy home light, photorealistic",
+    "img": "/public/img/girl-white-knit.jpg",
+    "price": 10
+  },
+  {
+    "id": "girl_sunflowers",
+    "title": "Подсолнухи",
+    "category": "girls",
+    "section": "main",
+    "prompt": "Yellow summer dress in a sunflower field, warm sunlight, large clearly visible face, photorealistic",
+    "img": "/public/img/girl-sunflowers.jpg",
+    "price": 10
+  },
+  {
+    "id": "new_year_couple_tree",
+    "title": "Новый год · пара у ёлки",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them sitting together on a cream sofa beside a decorated Christmas tree, woman in a red velvet evening dress, man in a dark suit and white shirt, his arm around her shoulders, champagne glasses held low, both faces large and clearly visible, calm natural pose, photorealistic",
+    "img": "/public/img/new-year-couple-tree.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "pair_morning",
+    "title": "Утренняя пара",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them in a bright bedroom in the morning, man in a white t-shirt hugging the woman in pink pajamas from behind, both faces large and clearly visible, natural pose, photorealistic",
+    "img": "/public/img/pair-morning.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "pair_umbrellas",
+    "title": "Пара под зонтами",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them close together under umbrellas in black and white cinematic style, both faces large and clearly visible, photorealistic",
+    "img": "/public/img/pair-umbrellas.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "pair_wedding",
+    "title": "Весёлая свадьба",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them in a funny wedding scene on castle steps, groom crawling, bride laughing and pulling his leg, both faces large and clearly visible, photorealistic",
+    "img": "/public/img/pair-wedding.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "pair_wheat",
+    "title": "Пшеничное поле",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them in embroidered folk costumes in a golden wheat field, man carrying the woman, both faces large and clearly visible, photorealistic",
+    "img": "/public/img/pair-wheat.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "pair_studio_glasses",
+    "title": "Студия и очки",
+    "category": "pairs",
+    "section": "main",
+    "prompt": "the two of them as a stylish couple in glasses against an olive studio background, red lipstick, both faces large and clearly visible, photorealistic",
+    "img": "/public/img/pair-studio-glasses.jpg",
+    "price": 12,
+    "pair": true
+  },
+  {
+    "id": "man_suspenders",
+    "title": "Подтяжки в кафе",
+    "category": "men",
+    "section": "main",
+    "prompt": "Man in shirt with suspenders in a cozy cafe, large clearly visible face, natural confident pose, photorealistic",
+    "img": "/public/img/man-suspenders.jpg",
+    "price": 10
+  },
+  {
+    "id": "man_italian_suit",
+    "title": "Итальянский костюм",
+    "category": "men",
+    "section": "main",
+    "prompt": "Grey-brown check Italian suit, white shirt, burgundy pocket square, stone columns, large clearly visible face, photorealistic",
+    "img": "/public/img/man-italian-suit.jpg",
+    "price": 10
+  },
+  {
+    "id": "man_olive_shirt",
+    "title": "Оливковая рубашка",
+    "category": "men",
+    "section": "main",
+    "prompt": "Olive shirt portrait, natural relaxed pose, large clearly visible face, photorealistic",
+    "img": "/public/img/man-olive-shirt.jpg",
+    "price": 10
+  },
+  {
+    "id": "man_tennis",
+    "title": "Теннис",
+    "category": "men",
+    "section": "main",
+    "prompt": "Men tennis outfit with racket on a tennis court, natural athletic pose, large clearly visible face, photorealistic",
+    "img": "/public/img/man-tennis.jpg",
+    "price": 10
+  },
+  {
+    "id": "man_velvet_jacket",
+    "title": "Бархатный пиджак",
+    "category": "men",
+    "section": "main",
+    "prompt": "Velvet jacket portrait, elegant evening mood, large clearly visible face, photorealistic",
+    "img": "/public/img/man-velvet-jacket.jpg",
+    "price": 10
+  }
 ];
 
 export function appHtml() {
@@ -38,7 +259,7 @@ h1{font-family:Georgia,serif;font-size:26px;margin:4px 0;color:var(--gold)}
 .sub{color:var(--muted);font-size:14px;margin-bottom:12px}
 .counters{background:#171221;border:1px solid #2c2c2c;border-radius:16px;padding:9px 12px;margin:8px 0;font-size:13px;line-height:1.55;text-align:center}.counters b{color:var(--gold)}#hero{position:relative;height:min(40vh,340px);min-height:250px;border-radius:20px;background-size:cover;background-position:center 26%;overflow:hidden;margin-bottom:10px}#hero:after{content:'';position:absolute;inset:auto 0 0 0;height:46%;background:linear-gradient(transparent,rgba(10,7,16,.92))}.heroTitle{position:absolute;left:16px;right:16px;bottom:12px;z-index:2}.heroTitle h1{font-size:30px;margin:0;text-shadow:0 2px 14px #000}.heroTitle .sub{margin:2px 0 0;color:#f5ead6;font-size:14px}.cta{display:flex;gap:10px}.cta button{flex:1;padding:14px 8px;font-size:15px;border-radius:16px}.prices{text-align:center;font-size:12px;margin:2px 0 4px}.popHead{display:flex;justify-content:space-between;align-items:baseline;margin:8px 2px 2px}.lookNote{margin:0 2px 6px;font-size:12px;color:var(--muted)}#lookCaption{font-size:13px;color:#f5ead6;text-align:center;text-shadow:0 2px 10px #000;margin-top:-4px}.popHead h3{margin:0;font-family:Georgia,serif;font-size:21px}.popHead a{color:var(--gold);font-size:13px;text-decoration:none}
 .chip{background:#1c1c1c;border:1px solid #2c2c2c;border-radius:999px;padding:8px 14px;font-size:13px;color:var(--gold)}
-.row{display:flex;gap:10px;overflow-x:auto;padding:6px 0}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}.grid3 .recipe{min-width:0;padding:0;border-radius:13px}.grid3 .recipe img{aspect-ratio:4/3}.grid3 .recipe b{left:8px;right:8px;bottom:7px;font-size:13px;hyphens:none}
+.row{display:flex;gap:10px;overflow-x:auto;padding:6px 0}.grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.grid2 .recipe{min-width:0;padding:0;border-radius:16px}.grid2 .recipe img{aspect-ratio:3/4}.grid2 .recipe b{left:10px;right:10px;bottom:9px;font-size:14px}.lookTabs{display:flex;gap:8px;margin:12px 0 8px}.lookTab{flex:1;padding:12px 6px;background:var(--card);color:var(--muted);border:1px solid #2c2c2c}.lookTab.on{color:#000;background:var(--gold)}
 .recipe img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block}.recipe b{position:absolute;left:14px;right:14px;bottom:12px;font-size:16px;line-height:1.15;overflow-wrap:break-word;hyphens:none;text-shadow:0 2px 12px #000}.recipe{min-width:170px;padding:0;overflow:hidden;position:relative;background:var(--card);border:1px solid #262626;border-radius:16px;padding:14px;cursor:pointer}
 .recipe.sel{border-color:var(--gold)}
 button{background:var(--accent);color:#000;border:0;border-radius:999px;padding:16px 20px;font-weight:800;font-size:16px;cursor:pointer}
@@ -61,7 +282,7 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 <div class="muted prices">2 обычных фото в день бесплатно · дальше 10 ⭐ · пара из двух фото 12 ⭐</div><div id="status" class="muted"></div></div>
 
 <section id="tab-home">
-<div class="popHead"><h3>Популярные образы</h3><a href="#" onclick="document.getElementById('catalogHead').scrollIntoView({behavior:'smooth'});return false">Смотреть все ›</a></div><div class="lookNote">Пример образа. Твоё лицо сохраняется</div><div class="grid3" id="mainGrid"></div><h3 id="catalogHead" style="font-family:Georgia,serif;font-size:22px">Ещё образы</h3><div class="row" id="catalog"></div>
+<div class="lookTabs" role="tablist"><button type="button" data-cat="girls" class="lookTab on">Девушки</button><button type="button" data-cat="pairs" class="lookTab">Пары</button><button type="button" data-cat="men" class="lookTab">Мужчины</button></div><div class="lookNote">Пример образа. Твоё лицо сохраняется · обычное фото 10 ⭐ · пара 12 ⭐</div><div class="grid2" id="mainGrid"></div><h3 id="catalogHead" style="font-family:Georgia,serif;font-size:22px">Ещё образы</h3><div class="grid2" id="catalog"></div>
 <div class="card">
 <label class="muted">Твоё фото (необязательно) · после генерации не храним без согласия</label>
 <textarea id="prompt" rows="3" placeholder="Опиши образ или выбери рецепт выше"></textarea>
@@ -70,7 +291,7 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 <div class="photoSlotWrap" id="photo2SlotWrap"><label class="photoSlot" id="photo2Slot"><input type="file" id="photo2" accept="image/jpeg,image/png,image/webp" style="display:none"><span class="slotEmpty"><span class="slotIcon">⬆</span><b>Фото партнёра</b></span><img id="photo2Preview" alt="Фото партнёра"><span class="slotTitle">✓ Фото партнёра</span><button type="button" id="photo2Clear" class="slotClear" aria-label="Убрать фото партнёра">✕</button></label><div id="photo2Name" class="muted slotName"></div></div>
 </div>
 <button type="button" id="pairEntry" class="ghost">⬆ Фото партнёра</button>
-<div class="muted" style="margin-top:6px">Пара из двух фото — 12 кредитов, в бесплатные не входит.</div>
+<div class="muted" style="margin-top:6px">Пара доступна в образах вкладки «Пары» — 12 кредитов, в бесплатные не входит.</div>
 <label id="pairConsentWrap" style="display:none;gap:10px;align-items:flex-start;margin:12px 0;cursor:pointer;line-height:1.4"><input type="checkbox" id="pairConsent" style="width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var(--gold)"><span>Подтверждаю: оба человека совершеннолетние, и у меня есть разрешение использовать оба фото.</span></label>
 <div id="modeBadge" class="muted" style="margin:6px 0;color:var(--gold)">Режим: Свой текст</div>
 <label class="muted">Какое фото создаём</label>
@@ -119,7 +340,7 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp; if(tg){tg.ready();tg.expand();}
 const initData=tg?tg.initData:"";
-let selectedRecipe=null, photoDataUrl=null, photoPreviewOk=false, photo2DataUrl=null, photo2PreviewOk=false, referralCode=null, manualPair=false, ageConfirmed=false;function updateAgeGate(){$("ageGate").style.display=ageConfirmed?"none":"block";updatePairState();}function updatePairState(){const pair=!!(photoDataUrl&&photo2DataUrl);const pairMode=manualPair||!!photo2DataUrl;$("photoSlots").classList.toggle("pair",pairMode);$("pairEntry").style.display=pairMode?"none":"block";$("pairConsentWrap").style.display=pairMode?"flex":"none";const btn=$("generate");btn.textContent=pair?"Создать пару":"Создать · 1 фото";btn.disabled=!ageConfirmed||(pair&&!$("pairConsent").checked);btn.style.opacity=btn.disabled?"0.45":"1";if(typeof updateSummary==="function")updateSummary();}function updateMode(){$("modeBadge").textContent=selectedRecipe?("Режим: Карточка: "+selectedRecipe.title):"Режим: Свой текст";}function fmtSize(n){return n>=1048576?(n/1048576).toFixed(1)+" МБ":Math.max(1,Math.round(n/1024))+" КБ";}
+let selectedRecipe=null, photoDataUrl=null, photoPreviewOk=false, photo2DataUrl=null, photo2PreviewOk=false, referralCode=null, manualPair=false, ageConfirmed=false;function updateAgeGate(){$("ageGate").style.display=ageConfirmed?"none":"block";updatePairState();}function updatePairState(){const pairRecipe=!!(selectedRecipe&&selectedRecipe.pair);const pair=pairRecipe;const pairMode=pairRecipe;$("photoSlots").classList.toggle("pair",pairMode);$("pairEntry").style.display="none";$("pairConsentWrap").style.display=pairMode?"flex":"none";const btn=$("generate");btn.textContent=pair?"Создать пару · 12 ⭐":"Создать · 1 фото · 10 ⭐";btn.disabled=!ageConfirmed||!photoDataUrl||(pair&&(!photo2DataUrl||!$("pairConsent").checked));btn.style.opacity=btn.disabled?"0.45":"1";if(typeof updateSummary==="function")updateSummary();}function updateMode(){$("modeBadge").textContent=selectedRecipe?("Режим: Карточка: "+selectedRecipe.title):"Режим: Свой текст";}function fmtSize(n){return n>=1048576?(n/1048576).toFixed(1)+" МБ":Math.max(1,Math.round(n/1024))+" КБ";}
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){let r;try{r=await fetch("/public/api"+path,{...opts,headers:{"Content-Type":"application/json","X-Telegram-Init-Data":initData,...(opts.headers||{})}});}catch(e){const err=new Error("network_error");err.network=true;throw err;}const d=await r.json().catch(()=>({}));if(!r.ok){const err=new Error(d.error_code||("http_"+r.status));err.code=d.error_code||("http_"+r.status);throw err;}return d;}
 function fmtCountdown(ts){if(!ts)return"";let s=Math.max(0,Math.floor((ts-Date.now())/1000));const h=String(Math.floor(s/3600)).padStart(2,"0"),m=String(Math.floor(s%3600/60)).padStart(2,"0"),x=String(s%60).padStart(2,"0");return " · следующая через "+h+":"+m+":"+x;}
@@ -129,15 +350,18 @@ function renderBalances(b){if(!b)return;lastBalances=b;$("counters").innerHTML=
  "Кредиты: <b>"+b.photo_credits+"</b> · билет за друга: <b>"+b.referral_hd_credits+"</b> · обычное фото 10 · пара 12";updateSummary();
  $("asstCounter").textContent="✨ Сообщений помощника: "+b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit+(b.assistant_messages?" · купленных: "+b.assistant_messages:"");$("pfFree").textContent=b.free_generations.available+" из "+b.free_generations.limit;$("pfAsst").textContent=b.free_assistant_messages.available+" из "+b.free_assistant_messages.limit;$("pfRef").textContent=b.referral_hd_credits;const refBtn=$("refShare");if(refBtn){refBtn.disabled=false;refBtn.style.background="#7fe3a8";refBtn.style.color="#123";refBtn.textContent="Позвать друга";}$("pfPaid").textContent=b.photo_credits; $("pfMsg").textContent=b.assistant_messages;}
 const RECIPES=${JSON.stringify(RECIPES)};const PAIR_CAPTION="(пара из двух фото · 12 кредитов)";
- $("hero").style.backgroundImage="url(/public/img/cover.jpg?v=3)";const cardHtml=(r,i)=>'<div class="recipe" data-idx="'+i+'"><img src="'+r.img+'" alt="" loading="lazy"'+(r.section==="main"?' style="object-position:center '+(r.pos??0)+'%"':"")+'><div class="cardTitle"><b>'+r.title+'</b>'+(r.pair?'<span class="lookSub">'+PAIR_CAPTION+'</span>':"")+'</div></div>';$("mainGrid").innerHTML=RECIPES.map((r,i)=>r.section==="main"?cardHtml(r,i):"").join("");$("catalog").innerHTML=RECIPES.map((r,i)=>r.section==="catalog"?cardHtml(r,i):"").join("");$("showcase").innerHTML=RECIPES.map(r=>'<div class="recipe"><img src="'+r.img+'" alt="" loading="lazy"><div class="cardTitle"><b>'+r.title+'</b>'+(r.pair?'<span class="lookSub">'+PAIR_CAPTION+'</span>':"")+'</div></div>').join("");
-let lookIdx=null;function selectRecipe(idx){document.querySelectorAll("[data-idx]").forEach(x=>x.classList.toggle("sel",Number(x.dataset.idx)===idx));selectedRecipe=RECIPES[idx];$("prompt").value=selectedRecipe.title;updateMode();updatePairState();if(selectedRecipe.maxOnly){$("resource").value="paid_max";updateSummary();$("genStatus").textContent="Высокое качество: обычное фото — бесплатно в дневном лимите или 10 кредитов, пара из двух фото — 12.";}}function openLook(idx){lookIdx=idx;const r=idx===null?null:RECIPES[idx];$("lookImg").src=r?r.img:"/public/img/cover.jpg?v=3";$("lookImg").alt=r?r.title:"Обложка";$("lookTitle").textContent=r?r.title:"Фото генератор &Dr";$("lookChoose").style.display=r?"":"none";$("lookCaption").style.display=r?"":"none";$("lookCaption").innerHTML=r&&r.pair?'Пример образа. Твоё лицо сохраняется <span class="pairCaption">'+PAIR_CAPTION+'</span>':"Пример образа. Твоё лицо сохраняется";$("lookChoose").textContent=r&&selectedRecipe===r?"✓ Этот образ выбран":"Выбрать этот образ";$("lookOverlay").classList.add("open");}function closeLook(){$("lookOverlay").classList.remove("open");lookIdx=null;}$("lookClose").onclick=closeLook;$("lookOverlay").onclick=e=>{if(e.target===$("lookOverlay"))closeLook();};$("lookChoose").onclick=()=>{if(lookIdx!==null)selectRecipe(lookIdx);closeLook();};document.addEventListener("keydown",e=>{if(e.key==="Escape")closeLook();});$("hero").onclick=()=>openLook(null);
-document.querySelectorAll("[data-idx]").forEach(el=>el.onclick=()=>openLook(Number(el.dataset.idx)));$("prompt").oninput=()=>{if(selectedRecipe&&$("prompt").value!==selectedRecipe.title){selectedRecipe=null;document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));updateMode();updatePairState();}};
+ $("hero").style.backgroundImage="url(/public/img/cover.jpg?v=4)";const cardHtml=(r,i)=>'<div class="recipe" data-idx="'+i+'"><img src="'+r.img+'" alt="" loading="lazy"><div class="cardTitle"><b>'+r.title+'</b><span class="lookSub">'+(r.pair?'Пара из двух фото · 12 ⭐':'Обычное фото · 10 ⭐ · 2 в день бесплатно')+'</span></div></div>';
+let activeCat="girls";function renderShowcase(){const idx=RECIPES.map((r,i)=>[r,i]).filter(([r])=>r.category===activeCat);$("mainGrid").innerHTML=idx.slice(0,4).map(([r,i])=>cardHtml(r,i)).join("");$("catalog").innerHTML=idx.slice(4).map(([r,i])=>cardHtml(r,i)).join("");document.querySelectorAll(".lookTab").forEach(b=>b.classList.toggle("on",b.dataset.cat===activeCat));document.querySelectorAll("[data-idx]").forEach(el=>el.onclick=()=>openLook(Number(el.dataset.idx)));}
+document.querySelectorAll(".lookTab").forEach(b=>b.onclick=()=>{activeCat=b.dataset.cat;renderShowcase();});renderShowcase();
+function selectRecipe(idx){document.querySelectorAll("[data-idx]").forEach(x=>x.classList.toggle("sel",Number(x.dataset.idx)===idx));selectedRecipe=RECIPES[idx];$("prompt").value=selectedRecipe.title;updateMode();updatePairState();if(selectedRecipe.maxOnly){$("resource").value="paid_max";updateSummary();$("genStatus").textContent="Высокое качество: обычное фото — бесплатно в дневном лимите или 10 кредитов, пара из двух фото — 12.";}}function openLook(idx){lookIdx=idx;const r=idx===null?null:RECIPES[idx];$("lookImg").src=r?r.img:"/public/img/cover.jpg?v=4";$("lookImg").alt=r?r.title:"Обложка";$("lookTitle").textContent=r?r.title:"Фото генератор &Dr";$("lookChoose").style.display=r?"":"none";$("lookCaption").style.display=r?"":"none";$("lookCaption").innerHTML=r?(r.pair?"Пара из двух фото · 12 ⭐ · оба фото и согласие обязательны":"Обычное фото · 10 ⭐ · 2 в день бесплатно")+"<br>Свайп ← → · пример образа, твоё лицо сохраняется":"";$("lookChoose").textContent=r&&selectedRecipe===r?"✓ Этот образ выбран":"Выбрать этот образ";$("lookOverlay").classList.add("open");}function closeLook(){$("lookOverlay").classList.remove("open");lookIdx=null;}$("lookClose").onclick=closeLook;$("lookOverlay").onclick=e=>{if(e.target===$("lookOverlay"))closeLook();};$("lookChoose").onclick=()=>{if(lookIdx!==null)selectRecipe(lookIdx);closeLook();document.getElementById("photoSlots").scrollIntoView({behavior:"smooth"});};
+let touchX=null;$("lookOverlay").addEventListener("touchstart",e=>{touchX=e.touches[0].clientX;},{passive:true});$("lookOverlay").addEventListener("touchend",e=>{if(touchX===null||lookIdx===null)return;const dx=e.changedTouches[0].clientX-touchX;touchX=null;if(Math.abs(dx)<40)return;const cat=RECIPES[lookIdx].category;const list=RECIPES.map((r,i)=>i).filter(i=>RECIPES[i].category===cat);let pos=list.indexOf(lookIdx);pos=(pos+(dx<0?1:-1)+list.length)%list.length;openLook(list[pos]);},{passive:true});document.addEventListener("keydown",e=>{if(e.key==="Escape")closeLook();});$("hero").onclick=()=>openLook(null);
+$("prompt").oninput=()=>{if(selectedRecipe&&$("prompt").value!==selectedRecipe.title){selectedRecipe=null;document.querySelectorAll(".recipe").forEach(x=>x.classList.remove("sel"));updateMode();updatePairState();}};
 $("resource").onchange=updateSummary;
 function bindPhoto(ids,setData,setOk,label){const input=$(ids.input),name=$(ids.name),wrap=$(ids.wrap),pv=$(ids.preview);
 $(ids.clear).onclick=e=>{e.preventDefault();e.stopPropagation();setData(null);setOk(false);input.value="";pv.removeAttribute("src");wrap.classList.remove("filled");name.textContent=label+" убрано";updatePairState();};
 input.onchange=e=>{const f=e.target.files[0];e.target.value="";if(!f)return;if(!["image/jpeg","image/png","image/webp"].includes(f.type)){name.textContent="⚠ Формат не подходит ("+(f.type||"неизвестный")+"). Нужно фото JPG, PNG или WebP — выбери другое.";e.target.value="";return;}setOk(false);name.textContent="Загружаю фото: "+f.name+" · "+fmtSize(f.size)+"…";const rd=new FileReader();rd.onload=()=>{shrinkPhoto(rd.result,small=>{setData(small);const sentKb=Math.max(1,Math.round(small.length*3/4/1024));name.textContent="✓ Фото загружено: "+f.name+" · "+fmtSize(f.size)+" · отправлю "+sentKb+" КБ";pv.onerror=()=>{name.textContent="⚠ Фото не открылось, выбери другое (JPG, PNG или WebP).";setData(null);setOk(false);wrap.classList.remove("filled");};pv.onload=()=>{setOk(true);wrap.classList.add("filled");if(!$("photoSlots").classList.contains("pair"))wrap.scrollIntoView({behavior:"smooth",block:"center"});};pv.src=small;});};rd.readAsDataURL(f);};}
 bindPhoto({input:"photo",name:"photoName",wrap:"photoSlot",preview:"photoPreview",clear:"photoClear"},v=>{photoDataUrl=v;updatePairState();},v=>photoPreviewOk=v,"Фото");
-bindPhoto({input:"photo2",name:"photo2Name",wrap:"photo2Slot",preview:"photo2Preview",clear:"photo2Clear"},v=>{photo2DataUrl=v;updatePairState();if(v){$("resource").value="paid_max";updateSummary();$("genStatus").textContent="Пара из двух фото — 12 кредитов, в бесплатные не входит.";}},v=>photo2PreviewOk=v,"Фото партнёра");$("pairEntry").onclick=()=>{manualPair=true;updatePairState();$("genStatus").textContent="Заполни два окошка: твоё фото и фото партнёра.";$("photoSlots").scrollIntoView({behavior:"smooth",block:"center"});};$("pairConsent").onchange=updatePairState;updatePairState();
+bindPhoto({input:"photo2",name:"photo2Name",wrap:"photo2Slot",preview:"photo2Preview",clear:"photo2Clear"},v=>{photo2DataUrl=v;updatePairState();if(v){$("resource").value="paid_max";updateSummary();$("genStatus").textContent="Пара доступна в образах вкладки «Пары» — 12 кредитов, в бесплатные не входит.";}},v=>photo2PreviewOk=v,"Фото партнёра");$("pairEntry").onclick=()=>{manualPair=true;updatePairState();$("genStatus").textContent="Заполни два окошка: твоё фото и фото партнёра.";$("photoSlots").scrollIntoView({behavior:"smooth",block:"center"});};$("pairConsent").onchange=updatePairState;updatePairState();
 function shrinkPhoto(dataUrl,cb){const im=new Image();im.onerror=()=>cb(dataUrl);im.onload=()=>{try{const scale=Math.min(1,1024/Math.max(im.naturalWidth,im.naturalHeight));if(scale>=1&&dataUrl.length<400000){cb(dataUrl);return;}const c=document.createElement("canvas");c.width=Math.max(1,Math.round(im.naturalWidth*scale));c.height=Math.max(1,Math.round(im.naturalHeight*scale));const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);cb(c.toDataURL("image/jpeg",0.85));}catch(e){cb(dataUrl);}};im.src=dataUrl;}
 async function refresh(){try{const s=await api("/session",{method:"POST",body:JSON.stringify({initData})});referralCode=s.user.referral_code;ageConfirmed=!!s.user.age_confirmed;window._isBoss=!!s.is_boss;updateAgeGate();renderBalances(s.balances);if(s.is_boss)$("counters").innerHTML+=' · <b>BOSS · безлимит</b>';if(s.is_boss)api("/stats").then(st=>{$("botStats").textContent="В боте людей: "+st.users+" · готово фото: "+st.generations_ready+" · оплат: "+st.payments;}).catch(()=>{});await loadGallery();}catch(e){$("status").innerHTML='<span class=err>'+(e.code==="bot_closed"?"Бот временно закрыт: идёт обновление интерфейса. Загляни позже ❤️":"Открой приложение внутри Telegram-бота.")+'</span>';}}
 async function loadGallery(){try{const g=await api("/gallery");$("gallery").innerHTML=g.assets.map(a=>'<figure><img data-photo="'+a.id+'" alt=""><figcaption class="muted">'+(a.kind==="signed_preview"?"С подписью &Dr":(a.kind==="hd_unlocked"?"Чистое без подписи 512×512":"Чистое HD"))+'</figcaption>'+(a.kind==="signed_preview"?'<button data-hd="'+a.id+'">Убрать подпись · чистое 512×512 · 7 кредитов или билет за друга</button>':"")+'<button class="ghost" data-download="'+a.id+'">Скачать</button><button class="ghost" data-del="'+a.id+'">Удалить</button></figure>').join("")||'<p class="muted">Здесь появятся твои фото</p>';

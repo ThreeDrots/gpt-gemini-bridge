@@ -174,7 +174,7 @@ describe("public generator slice 1", () => {
     expect(bodies[0].url).toContain("prunaai/p-image-2");
     expect(bodies[0].body.input).toMatchObject({ mode: "quality", aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true, images: ["data:image/jpeg;base64,AA=="] });
     const maxCalls = [];
-    const max = await generatePaid({ env: { MODEL_API_KEY: "meta-key" }, level: "max", prompt: "couple", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], ownerId: 42, jobId: "job-max", fetchImpl: async (url, opts) => { maxCalls.push({ url, headers: opts.headers, body: JSON.parse(opts.body) }); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ id: "m1", data: [{ b64_json: "/9j/" }], output_format: "jpeg", size: "1216x1632" }) }; } });
+    const max = await generatePaid({ env: { MODEL_API_KEY: "meta-key" }, level: "max", prompt: "pair_morning", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], ownerId: 42, jobId: "job-max", fetchImpl: async (url, opts) => { maxCalls.push({ url, headers: opts.headers, body: JSON.parse(opts.body) }); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ id: "m1", data: [{ b64_json: "/9j/" }], output_format: "jpeg", size: "1216x1632" }) }; } });
     expect(max.outcome).toBe("success"); expect(max.model).toBe("muse-image-2.0"); expect(max.contentType).toBe("image/jpeg"); expect(max.outputBytes).toBeInstanceOf(Uint8Array);
     expect(maxCalls).toHaveLength(1); expect(maxCalls[0].url).toBe("https://api.meta.ai/v1/images/edits");
     expect(maxCalls[0].headers.Authorization).toBe("Bearer meta-key");
@@ -189,7 +189,7 @@ describe("public generator slice 1", () => {
     let missingCalls = 0;
     const missing = await generatePaid({ env: {}, level: "max", prompt: "x", fetchImpl: async () => { missingCalls++; } });
     expect(missing.outcome).toBe("definite_failure"); expect(missing.errorCode).toBe("MODEL_API_KEY_MISSING"); expect(missingCalls).toBe(0);
-    const pair = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "couple", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p3", status: "succeeded", output: "https://img/pair.jpg" }) }; } });
+    const pair = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "pair_morning", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p3", status: "succeeded", output: "https://img/pair.jpg" }) }; } });
     expect(pair.outcome).toBe("success");
     expect(bodies[1].body.input.images).toEqual(["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"]);
     let calls = 0;
@@ -293,30 +293,40 @@ describe("public generator slice 1", () => {
   });
 
   it("look presets: server prompt only, unknown recipe rejected", async () => {
-    expect(freeRecipePrompt("fireplace")).toContain("fireplace");
+    expect(freeRecipePrompt("girl_red_dress")).toContain("red evening dress");
     expect(freeRecipePrompt("undress")).toBeNull();
     expect(freeRecipePrompt(null)).toBeNull();
     expect(freeRecipePrompt("evil_custom")).toBeNull();
-    expect(freeRecipePrompt("couple")).toContain("Exactly two adult people in the frame");
-    expect(freeRecipePrompt("couple")).toContain("person from the input photo, unchanged");
-    const pairPrompt = freeRecipePrompt("couple", 2);
+    expect(freeRecipePrompt("pair_morning")).toContain("Exactly two adult people in the frame");
+    expect(freeRecipePrompt("pair_morning")).toContain("person from the input photo, unchanged");
+    const pairPrompt = freeRecipePrompt("pair_morning", 2);
     expect(pairPrompt).toContain("both input photos");
     expect(pairPrompt).toContain("A man remains a man and a woman remains a woman");
     expect(pairPrompt).toContain("Never swap their faces, genders or identities");
     expect(pairPrompt).not.toContain("invented");
-    expect(twoPhotoPrompt("anything", "couple")).toBe(pairPrompt);
-    expect(twoPhotoPrompt("viking duo", "viking")).toContain("A man remains a man");
+    expect(twoPhotoPrompt("anything", "pair_morning")).toContain("both input photos");
+    expect(twoPhotoPrompt("duo", "man_suspenders")).toContain("A man remains a man");
   });
 
   it("look presets: identity locked server-side, outfits gender-neutral", async () => {
     const ids = Object.keys(FREE_RECIPES);
-    expect(ids).toHaveLength(23);
+    expect(ids).toHaveLength(26);
     for (const id of ids) {
       const prompt = freeRecipePrompt(id);
       expect(prompt.startsWith(IDENTITY_PROMPT)).toBe(true);
       expect(prompt).toContain("same face, same gender, same age");
-      if (!id.startsWith("new_year_")) expect(prompt.toLowerCase()).not.toMatch(/dress|skirt|swimsuit|leggings|woman|girl/);
+      expect(prompt.toLowerCase()).not.toMatch(/lingerie|stockings/);
     }
+  });
+
+  it("free flow daily cap 50 blocks free but paid still works", async () => {
+    await inTx((sql) => {
+      const day = Date.UTC(2027, 0, 23, 12, 0, 0);
+      const u = adult(sql, pub.ensureUser(sql, 2099, day), day); grantCredits(sql, u.id, 20, day);
+      for (let i = 0; i < 50; i++) sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, idempotency_key, request_hash, created_at, input_kind, input_count) VALUES (?, ?, 'paid_clean', 'free_rolling', 'ready', 'x', ?, 'h', ?, 'photo', 1)`, 'flow' + i, u.id, 'flow' + i, day);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "flowfree", requestHash: "h", hasInput: true, inputHash: "a", now: day }).error).toBe("free_flow_daily_limit");
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "flowpaid", requestHash: "h", hasInput: true, inputHash: "a", now: day }).error).toBeUndefined(); sql.exec(`DELETE FROM pub_generation_jobs WHERE id LIKE 'flow%'`);
+    });
   });
 
   it("boss Muse daily cap on paid resource, free boss job does not consume counter", async () => {
@@ -364,13 +374,13 @@ describe("public generator slice 1", () => {
     await inTx((sql) => {
       const u = adult(sql, pub.ensureUser(sql, 2004, T0));
       grantCredits(sql, u.id, 26);
-      const prompt = freeRecipePrompt("street_fashion");
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "street_fashion", resource: "paid", paidLevel: "max", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
+      const prompt = freeRecipePrompt("man_suspenders");
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "man_suspenders", resource: "paid", paidLevel: "max", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
       expect(a.error).toBeUndefined();
       expect(a.job.input_kind).toBe("photo");
       expect(a.job.input_bytes).toBe(123456);
       expect(a.job.input_hash).toBe("abc123");
-      expect(a.job.recipe_id).toBe("street_fashion");
+      expect(a.job.recipe_id).toBe("man_suspenders");
       expect(a.job.prompt_snapshot).toBe(prompt);
       expect(a.job.prompt_snapshot.startsWith(IDENTITY_PROMPT)).toBe(true);
       const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "paid", paidLevel: "max", idempotencyKey: "j2", requestHash: "h", now: T0 });
@@ -381,28 +391,28 @@ describe("public generator slice 1", () => {
   });
 
   it("two photos: legacy collage still works, Muse journal records second", async () => {
-    const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["suit-kap"];
-    const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover"];
+    const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["man-suspenders.jpg"];
+    const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover.jpg"];
     const collage = collageTwoInputs(man, woman);
     expect(collage.width).toBe(500); expect(collage.height).toBe(500);
     expect(collage.bytes[0]).toBe(0xff); expect(collage.bytes[1]).toBe(0xd8);
     expect(collage.bytes.length).toBeGreaterThan(5000);
     let aiPrompt = "";
-    const ok = await runFluxFree({ env: { AI: { run: async (model, opts) => { aiPrompt = await new Response(opts.multipart.body).text(); return { image: btoa("jpegbytes") }; } } }, prompt: freeRecipePrompt("couple", 2), imageDataUrl: man, secondImageDataUrl: woman });
+    const ok = await runFluxFree({ env: { AI: { run: async (model, opts) => { aiPrompt = await new Response(opts.multipart.body).text(); return { image: btoa("jpegbytes") }; } } }, prompt: freeRecipePrompt("pair_morning", 2), imageDataUrl: man, secondImageDataUrl: woman });
     expect(ok.outcome).toBe("success");
     expect(aiPrompt).toContain("A man remains a man and a woman remains a woman");
     await inTx((sql) => {
       const u = adult(sql, pub.ensureUser(sql, 2009, T0));
       grantCredits(sql, u.id, 12);
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "pair_morning", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
       expect(a.error).toBeUndefined();
       expect(a.job.input_count).toBe(2);
       expect(a.job.second_input_bytes).toBe(222);
       expect(a.job.second_input_hash).toBe("womanhash");
-      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "pair_morning", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
       expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
     });
-    function pairPromptText() { return freeRecipePrompt("couple", 2); }
+    function pairPromptText() { return freeRecipePrompt("pair_morning", 2); }
   });
 });

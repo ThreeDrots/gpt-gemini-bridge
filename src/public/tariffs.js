@@ -3,6 +3,7 @@
 // per rolling 24 hours are free, then a single photo costs 10 credits
 // and a pair made from two input photos costs 12 credits.
 export const FREE_GENERATIONS_LIMIT = 2;
+export const FREE_FLOW_DAILY_LIMIT = 50;
 export const FREE_ASSISTANT_LIMIT = 10;
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Legacy Cloudflare Workers AI free pool constants are retained only so
