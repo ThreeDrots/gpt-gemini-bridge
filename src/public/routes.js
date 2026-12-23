@@ -113,14 +113,14 @@ export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = 
   const claim = await publicCall(env, "claimGeneration", { jobId, claimToken });
   if (!claim.claimed) return claim;
   const job = claim.job;
-  // Free tier runs on Cloudflare FLUX; paid is Pruna quality or max.
+  // Free tier runs on Cloudflare FLUX; paid is Pruna quality or Muse Image 2.
   // Any unexpected throw (photon/AI/storage) must land in the journal as
   // a coded definite failure, never leave the job hanging in "running".
   let result, stored = {};
   try {
     result = job.kind === "free_signed"
       ? await runFluxFree({ env, prompt: prompt || job.prompt_snapshot, imageDataUrl: imageDataUrl || null, secondImageDataUrl: secondImageDataUrl || null })
-      : await generatePaid({ env, level: job.paid_level || "quality", prompt: prompt || job.prompt_snapshot, imageUrls: [imageDataUrl, secondImageDataUrl].filter(Boolean) });
+      : await generatePaid({ env, level: job.paid_level || "quality", prompt: prompt || job.prompt_snapshot, imageUrls: [imageDataUrl, secondImageDataUrl].filter(Boolean), ownerId: job.owner_user_id, jobId });
     if (result.outcome === "success") {
       stored = await storeGenerationOutput({ env, jobId, ownerId: job.owner_user_id, outputUrl: result.outputUrl || null, outputBytes: result.outputBytes || null, contentType: result.contentType || null, kind: job.kind, botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
     }
@@ -196,10 +196,10 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
       const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
-      if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Pruna max." }, 400);
+      if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Muse Image 2." }, 400);
       // Max-only looks (romantic evening): free and quality reject
       // before any reserve, boss included.
-      if (isMaxOnlyRecipe(body.recipeId) && paidLevel?.level !== "max") return json({ ok: false, error_code: "recipe_max_only", message: "Этот образ — только Pruna max 1216×1632 за 13 кредитов. Выбери высокий уровень. Генерация не запущена, ресурс не списан." }, 400);
+      if (isMaxOnlyRecipe(body.recipeId) && paidLevel?.level !== "max") return json({ ok: false, error_code: "recipe_max_only", message: "Этот образ — только Muse Image 2 1216×1632 за 13 кредитов. Выбери высокий уровень. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       if (body.resource === "free_rolling") {
         const preset = freeRecipePrompt(body.recipeId, inputCount);
@@ -213,14 +213,14 @@ export async function handlePublicApi(request, env, url, ctx = null) {
         prompt = twoPhotoPrompt(prompt, body.recipeId || null);
       }
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
-      // Two photos in one generation: Pruna max only (Cap, 2026-12-21).
+      // Two photos in one generation: Muse Image 2 max only.
       // Free FLUX and quality reject the second photo before any reserve,
       // boss included; one photo works on every level as before.
       // Pair consent (Selena/Cap, 2026-12-21): two photos need the
       // explicit adult+permission confirmation, checked server-side
       // before any reserve. One photo needs no checkbox.
       if (inputCount === 2 && body.pairConsent !== true) return json({ ok: false, error_code: "pair_consent_required", message: "Поставь галочку подтверждения: оба человека совершеннолетние, и у тебя есть разрешение использовать оба фото. Генерация не запущена, ресурс не списан." }, 400);
-      if (inputCount === 2 && paidLevel?.level !== "max") return json({ ok: false, error_code: "two_photos_max_only", message: "Пара из двух фото — только Pruna max 1216×1632 за 13 кредитов. Выбери высокий уровень или убери второе фото. Генерация не запущена, ресурс не списан." }, 400);
+      if (inputCount === 2 && paidLevel?.level !== "max") return json({ ok: false, error_code: "two_photos_max_only", message: "Пара из двух фото — только Muse Image 2 1216×1632 за 13 кредитов. Выбери высокий уровень или убери второе фото. Генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const secondImageHash = second ? await sha256(second.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount, pairConsent: inputCount === 2 }));

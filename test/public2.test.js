@@ -46,7 +46,7 @@ describe("public generator slice 2", () => {
     expect(html.indexOf("pairConsentWrap")).toBeLessThan(html.indexOf('id="resource"'));
     expect(html.indexOf('id="resource"')).toBeLessThan(html.indexOf('id="generate"'));
     expect(html).toContain("secondImageDataUrl");
-    expect(html).toContain("(можно создать пару из двух фото только в pruna max 1216×1632)");
+    expect(html).toContain("(можно создать пару из двух фото только в Muse Image 2 1216×1632)");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
     // Caption rule: every pair card gets it via the pair flag, ordinary cards do not
@@ -59,7 +59,7 @@ describe("public generator slice 2", () => {
     // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
     expect(html).toContain('id="pairConsentWrap" style="display:none;');
     expect(html).toContain('const pairMode=manualPair||!!photo2DataUrl;');
-    expect(html).toContain("Пара из двух фото — только Pruna max");
+    expect(html).toContain("Пара из двух фото — только Muse Image 2");
     expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).not.toContain("платный образ");

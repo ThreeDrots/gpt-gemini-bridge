@@ -42,7 +42,7 @@ export const COUPLE_TWO_PHOTO_SCENE =
   "the two of them together as a romantic couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic";
 
 // Max-only pair look (Selena soft version, Cap 2026-12-21): lingerie
-// scene passed Pruna max with safety filters on; free FLUX and quality
+// scene is max-only; free FLUX and quality
 // reject this recipe server-side. Prompt mirrors the passed max test,
 // with the input person kept unchanged and genders locked.
 export const MAX_ONLY_RECIPES = {

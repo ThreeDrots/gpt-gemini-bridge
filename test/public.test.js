@@ -109,7 +109,7 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("pruna levels: quality/max explicit, moderated never switches, invalid rejected", async () => {
+  it("paid levels: quality Pruna, max Muse Image 2, moderated never switches, invalid rejected", async () => {
     expect(Object.keys(PAID_LEVELS)).toEqual(["quality", "max"]);
     expect(resolvePaidLevel("seedream")).toBeNull();
     const bodies = [];
@@ -118,11 +118,25 @@ describe("public generator slice 1", () => {
     expect(moderated.outcome).toBe("moderated"); expect(moderated.attempts).toBe(1); expect(bodies).toHaveLength(1);
     expect(bodies[0].url).toContain("prunaai/p-image-2");
     expect(bodies[0].body.input).toMatchObject({ mode: "quality", aspect_ratio: "3:4", megapixels: 2, enable_safety_filter: true, enable_output_moderation: true, images: ["data:image/jpeg;base64,AA=="] });
-    const max = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "max", prompt: "x", fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p2", status: "succeeded", output: "https://img/max.jpg" }) }; } });
-    expect(max.outcome).toBe("success"); expect(max.model).toBe("prunaai/p-image-2:max"); expect(bodies[1].body.input.mode).toBe("max");
+    const maxCalls = [];
+    const max = await generatePaid({ env: { MODEL_API_KEY: "meta-key" }, level: "max", prompt: "couple", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], ownerId: 42, jobId: "job-max", fetchImpl: async (url, opts) => { maxCalls.push({ url, headers: opts.headers, body: JSON.parse(opts.body) }); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ id: "m1", data: [{ b64_json: "/9j/" }], output_format: "jpeg", size: "1216x1632" }) }; } });
+    expect(max.outcome).toBe("success"); expect(max.model).toBe("muse-image-2.0"); expect(max.contentType).toBe("image/jpeg"); expect(max.outputBytes).toBeInstanceOf(Uint8Array);
+    expect(maxCalls).toHaveLength(1); expect(maxCalls[0].url).toBe("https://api.meta.ai/v1/images/edits");
+    expect(maxCalls[0].headers.Authorization).toBe("Bearer meta-key");
+    expect(maxCalls[0].body).toMatchObject({ model: "muse-image-2.0", size: "1216x1632", output_format: "jpeg", response_format: "b64_json", images: [{ image_url: "data:image/jpeg;base64,MAN" }, { image_url: "data:image/jpeg;base64,WOMAN" }] });
+    expect(maxCalls[0].body.prompt).toContain("@Image1"); expect(maxCalls[0].body.prompt).toContain("@Image2");
+    expect(maxCalls[0].body.safety_identifier).toMatch(/^[0-9a-f]{32}$/); expect(maxCalls[0].body.safety_identifier).not.toContain("42");
+    const noPhotoCalls = [];
+    const noPhoto = await generatePaid({ env: { MODEL_API_KEY: "meta-key" }, level: "max", prompt: "portrait", ownerId: 42, fetchImpl: async (url, opts) => { noPhotoCalls.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ data: [{ b64_json: "/9j/" }] }) }; } });
+    expect(noPhoto.outcome).toBe("success"); expect(noPhotoCalls[0].url).toBe("https://api.meta.ai/v1/images/generations"); expect(noPhotoCalls[0].body.images).toBeUndefined();
+    const metaModerated = await generatePaid({ env: { MODEL_API_KEY: "meta-key" }, level: "max", prompt: "x", fetchImpl: async () => ({ ok: false, status: 400, headers: { get: () => null }, json: async () => ({ error: { code: "content_policy_violation" } }) }) });
+    expect(metaModerated.outcome).toBe("moderated"); expect(metaModerated.errorCode).toBe("MODERATION_REJECTED"); expect(metaModerated.attempts).toBe(1);
+    let missingCalls = 0;
+    const missing = await generatePaid({ env: {}, level: "max", prompt: "x", fetchImpl: async () => { missingCalls++; } });
+    expect(missing.outcome).toBe("definite_failure"); expect(missing.errorCode).toBe("MODEL_API_KEY_MISSING"); expect(missingCalls).toBe(0);
     const pair = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "quality", prompt: "couple", imageUrls: ["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"], fetchImpl: async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p3", status: "succeeded", output: "https://img/pair.jpg" }) }; } });
     expect(pair.outcome).toBe("success");
-    expect(bodies[2].body.input.images).toEqual(["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"]);
+    expect(bodies[1].body.input.images).toEqual(["data:image/jpeg;base64,MAN", "data:image/jpeg;base64,WOMAN"]);
     let calls = 0;
     const invalid = await generatePaid({ env: { REPLICATE_API_TOKEN: "t" }, level: "banana", prompt: "x", fetchImpl: async () => { calls++; } });
     expect(invalid.errorCode).toBe("PAID_LEVEL_INVALID"); expect(calls).toBe(0);
@@ -133,7 +147,7 @@ describe("public generator slice 1", () => {
   it("star credits: quality 7, max 13, exact refund, no double reserve", async () => {
     expect(PAID_LEVELS.quality.credits).toBe(7);
     expect(PAID_LEVELS.max.credits).toBe(13);
-    expect(PACKAGES.stars_7).toMatchObject({ stars: 2, credits: 7 }); // temporary payment test
+    expect(PACKAGES.stars_7).toMatchObject({ stars: 7, credits: 7 });
     expect(PACKAGES.stars_13).toMatchObject({ stars: 13, credits: 13 });
     expect(PACKAGES.stars_100).toMatchObject({ stars: 100, credits: 100, assistantMessages: 100 });
     expect(PACKAGES.stars_10).toBeUndefined();
@@ -162,7 +176,7 @@ describe("public generator slice 1", () => {
       expect(m.job.credit_amount).toBe(13);
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
       pub.claimGeneration(sql, { jobId: m.job.id, claimToken: "ctm", now: T0 });
-      pub.finishGeneration(sql, { jobId: m.job.id, claimToken: "ctm", outcome: "success", outputUrl: "https://img/max.jpg", model: "prunaai/p-image-2:max", now: T0 });
+      pub.finishGeneration(sql, { jobId: m.job.id, claimToken: "ctm", outcome: "success", outputUrl: "https://img/max.jpg", model: "muse-image-2.0", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
     });
   });
@@ -171,7 +185,7 @@ describe("public generator slice 1", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2007, T0);
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_7", now: T0 });
-      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 2, telegramPaymentChargeId: "charge_7", now: T0 });
+      pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_7", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "max7", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free", requestHash: "h", now: T0 });

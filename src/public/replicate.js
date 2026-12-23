@@ -1,4 +1,5 @@
 import { resolvePaidLevel } from "./tariffs.js";
+import { runMetaImage } from "./meta-image.js";
 // Outcome classes: success | definite_failure | moderated | unknown.
 // Timeout/network/5xx after send = unknown: reserve held, NO fallback,
 // NO auto-retry, and never a silent quality -> max switch.
@@ -48,6 +49,12 @@ export async function runReplicateModel({ env = {}, model, mode, prompt, imageUr
 export async function generatePaid({ level, ...args }) {
   const paid = resolvePaidLevel(level);
   if (!paid) return { outcome: "definite_failure", errorCode: "PAID_LEVEL_INVALID", model: null, attempts: 0 };
+  // Exactly one provider per level, never a silent fallback:
+  // quality -> Replicate Pruna, max -> Meta Muse Image 2.
+  if (paid.provider === "meta") {
+    const result = await runMetaImage(args);
+    return { ...result, model: paid.model, attempts: 1 };
+  }
   const result = await runReplicateModel({ ...args, model: paid.model, mode: paid.mode });
   return { ...result, model: `${paid.model}:${paid.mode}`, attempts: 1 };
 }
