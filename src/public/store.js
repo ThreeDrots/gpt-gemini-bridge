@@ -1,7 +1,8 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_FLOW_DAILY_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT, GENERATION_COST_USD, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
+import { isKnownRecipe, isPairRecipe } from "./recipes.js";
 import { signatureOverlayPlan } from "./signature.js";
 
 const uid = (p) => `${p}_${crypto.randomUUID()}`;
@@ -22,11 +23,15 @@ export function ensureUser(sql, telegramUserId, now = Date.now()) {
   return user;
 }
 
+// One-time 18+ confirmation. Idempotent: the first timestamp wins and
+// repeat calls return the same confirmed state.
 export function confirmAge(sql, ownerId, now = Date.now()) {
   const user = one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId);
-  if (!user) return { error: "not_found", status: 404 };
-  if (!user.age_confirmed_at) sql.exec(`UPDATE pub_users SET age_confirmed_at=? WHERE id=? AND age_confirmed_at IS NULL`, now, ownerId);
-  return { ok: true, user: one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId) };
+  if (!user || user.status === 'deleted') return { error: "not_found", status: 404 };
+  if (user.age_confirmed_at) return { ok: true, age_confirmed: true, age_confirmed_at: user.age_confirmed_at, cached: true };
+  sql.exec(`UPDATE pub_users SET age_confirmed_at=? WHERE id=? AND age_confirmed_at IS NULL`, now, ownerId);
+  const after = one(sql, `SELECT age_confirmed_at FROM pub_users WHERE id=?`, ownerId);
+  return { ok: true, age_confirmed: Boolean(after?.age_confirmed_at), age_confirmed_at: after?.age_confirmed_at ?? null, cached: false };
 }
 
 function rollingState(sql, ownerId, resourceKind, limit, now) {
@@ -48,9 +53,18 @@ function grant(sql, ownerId, kind, amount, relatedType, relatedId, idemKey, now)
   return true;
 }
 
-export function getBalances(sql, ownerId, now = Date.now()) {
+const utcDayStart = (now) => Date.parse(new Date(now).toISOString().slice(0, 10) + "T00:00:00Z");
+function globalFreeState(sql, now, limit = FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT) {
+  const cap = Number.isInteger(limit) && limit >= 0 ? limit : FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT;
+  const used = one(sql, `SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE resource_kind='free_rolling' AND kind='paid_clean' AND created_at>=? AND status NOT IN ('failed_definite','moderated')`, utcDayStart(now))?.n ?? 0;
+  return { used_today: used, limit: cap, available: Math.max(0, cap - used), spend_usd_today: Math.round(used * GENERATION_COST_USD * 100) / 100 };
+}
+
+export function getBalances(sql, ownerId, now = Date.now(), globalFreeDailyLimit = FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT) {
+  const free = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
+  const globalFree = globalFreeState(sql, now, globalFreeDailyLimit);
   return {
-    free_generations: rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now),
+    free_generations: { ...free, global_available: globalFree.available, global_limit: globalFree.limit, global_used_today: globalFree.used_today },
     free_assistant_messages: rollingState(sql, ownerId, "free_assistant_message", FREE_ASSISTANT_LIMIT, now),
     photo_credits: balance(sql, ownerId, "photo_credits").available,
     referral_hd_credits: balance(sql, ownerId, "referral_hd_credits").available,
@@ -73,20 +87,28 @@ function consumeFreePool(sql, jobId) {
 
 // Reserve one generation. resource: free_rolling | paid. Idempotent by
 // (owner, idempotency_key); same key + other hash = conflict.
-export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, secondInputBytes = null, secondInputHash = null, pairConsentConfirmed = false, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
+export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, secondInputBytes = null, secondInputHash = null, pairConsentConfirmed = false, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, globalFreeDailyLimit = FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
   const inputCount = hasInput ? (secondInputHash ? 2 : 1) : 0;
-  const owner = one(sql, `SELECT age_confirmed_at FROM pub_users WHERE id=?`, ownerId);
-  if (!owner?.age_confirmed_at) return { error: "age_confirmation_required", status: 403 };
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
     return { ok: true, job: existing, cached: true };
   }
+  // 18+ gate before any reserve/spend, boss included. A rejected attempt
+  // creates no job, so the same idempotency key works after confirming.
+  const owner = one(sql, `SELECT age_confirmed_at FROM pub_users WHERE id=?`, ownerId);
+  if (!owner?.age_confirmed_at) return { error: "age_confirmation_required", status: 403 };
   // Single-model switch: quality is removed. Free rolling is back only
   // as two ordinary Muse photos per 24h; a pair from two inputs is
   // never free. Existing cached/legacy jobs above/in the journal are
   // untouched and can still finish through their original provider.
   if (paidLevel === "quality") return { error: "model_removed", status: 400 };
+  if (recipeId && !isKnownRecipe(recipeId)) return { error: "recipe_not_found", status: 400 };
+  if (isPairRecipe(recipeId) && inputCount !== 2) return { error: "pair_photos_required", status: 400, credits_required: generationCredits(2) };
+  if (recipeId && !isPairRecipe(recipeId) && inputCount === 2) return { error: "pair_recipe_required", status: 400 };
+  if (recipeId && !isPairRecipe(recipeId) && inputCount !== 1) return { error: "recipe_photo_required", status: 400 };
+  if (!recipeId && inputCount === 2) return { error: "pair_recipe_required", status: 400 };
+  if (inputCount === 2 && !pairConsentConfirmed) return { error: "pair_consent_required", status: 400 };
   if (resource === "free_rolling" && inputCount === 2) return { error: "pair_not_free", status: 400, credits_required: generationCredits(2) };
   const paid = resource === "paid" || resource === "free_rolling" ? resolvePaidLevel(paidLevel) : null;
   if ((resource === "paid" || resource === "free_rolling") && !paid) return { error: "paid_level_invalid", status: 400 };
@@ -112,9 +134,8 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   if (resource === "free_rolling") {
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
-    const dayStart = Date.parse(utcDay(now) + "T00:00:00Z");
-    const flowUsed = one(sql, `SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE resource_kind='free_rolling' AND created_at>=? AND status NOT IN ('failed_definite','moderated')`, dayStart)?.n ?? 0;
-    if (flowUsed >= FREE_FLOW_DAILY_LIMIT) return { error: "free_flow_daily_limit", status: 429, limit: FREE_FLOW_DAILY_LIMIT, credits_required: generationCredits(inputCount) };
+    const globalFree = globalFreeState(sql, now, globalFreeDailyLimit);
+    if (globalFree.available < 1) return { error: "free_daily_cap_reached", status: 429, global_free_limit: globalFree.limit, global_free_used_today: globalFree.used_today };
   } else if (resource === "paid") {
     // Server-side price: ordinary photo 10, pair from two photos 12.
     // An existing referral ticket still covers one Muse generation
@@ -423,7 +444,7 @@ export function deleteAccount(sql, { ownerId, now = Date.now() }) {
     sql.exec(`DELETE FROM ${table} WHERE owner_user_id=?`, ownerId);
   }
   sql.exec(`DELETE FROM pub_referrals WHERE inviter_user_id=? OR invited_user_id=?`, ownerId, ownerId);
-  sql.exec(`UPDATE pub_users SET status='deleted', deleted_at=?, referral_code=? WHERE id=?`, now, `deleted-${ownerId}`, ownerId);
+  sql.exec(`UPDATE pub_users SET status='deleted', deleted_at=?, age_confirmed_at=NULL, referral_code=? WHERE id=?`, now, `deleted-${ownerId}`, ownerId);
   return { ok: true, objectKeys: assets.flatMap(a => [a.object_key, a.signed_object_key]).filter(k => k && !k.startsWith("http")) };
 }
 
@@ -448,7 +469,22 @@ export function verifyWebhookClaim(sql, { updateId, claimToken }) {
   return { ok: Boolean(row && row.status === 'processing' && row.claim_token === claimToken) };
 }
 
-export function publicStats(sql) {
-  const c = (q) => one(sql, q)?.n ?? 0;
-  return { users: c(`SELECT COUNT(*) AS n FROM pub_users`), generations_ready: c(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE status='ready'`), payments: c(`SELECT COUNT(*) AS n FROM pub_payments`) };
+export function publicStats(sql, { now = Date.now(), globalFreeDailyLimit = FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT } = {}) {
+  const c = (q, ...a) => one(sql, q, ...a)?.n ?? 0;
+  const dayStart = utcDayStart(now);
+  const globalFree = globalFreeState(sql, now, globalFreeDailyLimit);
+  // Approximate provider spend today: every launched new-model job that
+  // was not definitely failed/moderated costs about $0.01. Legacy
+  // free_signed/quality jobs are excluded from this estimate.
+  const launchedToday = c(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE kind='paid_clean' AND COALESCE(paid_level,'max')='max' AND created_at>=? AND status NOT IN ('failed_definite','moderated')`, dayStart);
+  return {
+    users: c(`SELECT COUNT(*) AS n FROM pub_users`),
+    generations_ready: c(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE status='ready'`),
+    payments: c(`SELECT COUNT(*) AS n FROM pub_payments`),
+    free_today: globalFree.used_today,
+    free_daily_limit: globalFree.limit,
+    free_spend_usd_today: globalFree.spend_usd_today,
+    generations_launched_today: launchedToday,
+    generation_spend_usd_today: Math.round(launchedToday * GENERATION_COST_USD * 100) / 100,
+  };
 }

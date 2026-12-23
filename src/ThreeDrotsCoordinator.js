@@ -327,14 +327,14 @@ export class ThreeDrotsCoordinator extends DurableObject {
       switch (action) {
         case "ensureUser": {
           const user = pub.ensureUser(sql, payload.telegramUserId, now);
-          return { ok: true, data: { user: { id: user.id, referral_code: user.referral_code, age_confirmed: Boolean(user.age_confirmed_at) }, balances: pub.getBalances(sql, user.id, now) } };
+          return { ok: true, data: { user: { id: user.id, referral_code: user.referral_code, age_confirmed: Boolean(user.age_confirmed_at), age_confirmed_at: user.age_confirmed_at ?? null }, balances: pub.getBalances(sql, user.id, now, payload.globalFreeDailyLimit) } };
         }
-        case "confirmAge": { const r = pub.confirmAge(sql, payload.ownerId, now); return r.error ? r : { ok: true, data: { user: { id: r.user.id, referral_code: r.user.referral_code, age_confirmed: Boolean(r.user.age_confirmed_at) } } }; }
-        case "balances": return { ok: true, data: { balances: pub.getBalances(sql, payload.ownerId, now) } };
+        case "confirmAge": { const r = pub.confirmAge(sql, payload.ownerId, now); return r.error ? r : { ok: true, data: r }; }
+        case "balances": return { ok: true, data: { balances: pub.getBalances(sql, payload.ownerId, now, payload.globalFreeDailyLimit) } };
         case "createGeneration": { const r = pub.createGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
         case "markRunning": pub.markGenerationRunning(sql, payload.jobId, now); return { ok: true, data: {} };
         case "finishGeneration": { const r = pub.finishGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
-        case "stats": return { ok: true, data: pub.publicStats(sql) };
+        case "stats": return { ok: true, data: pub.publicStats(sql, { now, globalFreeDailyLimit: payload.globalFreeDailyLimit }) };
         case "gallery": return { ok: true, data: { assets: pub.galleryAssets(sql, payload.ownerId) } };
         case "getAsset": { const r = pub.getAssetForOwner(sql, payload.ownerId, payload.assetId); return r.error ? r : { ok: true, data: { asset: r.asset } }; }
         case "hdUnlock": { const r = pub.hdUnlock(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }

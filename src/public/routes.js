@@ -5,8 +5,8 @@ import { publicCall } from "../../coordinator/client.js";
 import { verifyInitData } from "./init-data.js";
 import { generatePaid } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
-import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
-import { recipePrompt, twoPhotoPrompt } from "./recipes.js";
+import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
+import { recipePrompt, twoPhotoPrompt, customPrompt, isKnownRecipe, isPairRecipe } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant, cannedAssistantReply } from "./assistant.js";
@@ -22,6 +22,10 @@ function constantTimeEqual(a, b) {
 async function sha256(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function globalFreeDailyLimit(env) {
+  const raw = Number.parseInt(env?.FREE_GENERATIONS_GLOBAL_DAILY_LIMIT, 10);
+  return Number.isInteger(raw) && raw >= 0 ? raw : FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT;
 }
 const BOT_CLOSED_MESSAGE = "Бот временно закрыт: идёт обновление интерфейса. Загляни позже ❤️";
 function botClosedFor(env, telegramUserId) {
@@ -52,7 +56,7 @@ export async function handlePublicWebhook(request, env) {
     let ok = true, errorMessage;
     if (botClosedFor(env, q.from.id)) { ok = false; errorMessage = BOT_CLOSED_MESSAGE; }
     else {
-      const { user } = await publicCall(env, "ensureUser", { telegramUserId: q.from.id });
+      const { user } = await publicCall(env, "ensureUser", { telegramUserId: q.from.id, globalFreeDailyLimit: globalFreeDailyLimit(env) });
       try {
         await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
       } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
@@ -63,7 +67,7 @@ export async function handlePublicWebhook(request, env) {
   const msg = update.message;
   if (msg?.successful_payment) {
     const p = msg.successful_payment;
-    const { user } = await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+    const { user } = await publicCall(env, "ensureUser", { telegramUserId: msg.from.id, globalFreeDailyLimit: globalFreeDailyLimit(env) });
     if (!(await claimStillMine(env, update, dedup))) return json({ ok: false, error: "STALE_CLAIM" }, 409);
     await publicCall(env, "applyPayment", {
       ownerId: user.id, invoicePayload: p.invoice_payload, currency: p.currency,
@@ -77,7 +81,7 @@ export async function handlePublicWebhook(request, env) {
       const closed = botClosedFor(env, msg.from.id);
       if (!closed) {
         if (start[1]) await publicCall(env, "creditReferral", { invitedTelegramId: msg.from.id, referralCode: start[1] }).catch(() => null);
-        else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+        else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id, globalFreeDailyLimit: globalFreeDailyLimit(env) });
       }
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
@@ -101,7 +105,7 @@ async function sessionUser(request, env) {
   const verified = await verifyInitData(initData, env.PUBLIC_TELEGRAM_BOT_TOKEN);
   if (!verified.ok) return { error: verified.error, status: 401 };
   if (botClosedFor(env, verified.telegramUserId)) return { error: "bot_closed", status: 403, message: BOT_CLOSED_MESSAGE };
-  const { user, balances } = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
+  const { user, balances } = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
   return { user, balances, verified };
 }
 
@@ -152,19 +156,19 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
     if (botClosedFor(env, verified.telegramUserId)) return botClosedResponse();
     if (verified.startParam) await publicCall(env, "creditReferral", { invitedTelegramId: verified.telegramUserId, referralCode: verified.startParam }).catch(() => null);
-    const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
-    return json({ ok: true, user: data.user, balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
+    const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
+    return json({ ok: true, user: data.user, age_confirmed: Boolean(data.user.age_confirmed), balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
   }
   const session = await sessionUser(request, env);
   if (session.error) return json({ ok: false, error_code: session.error, ...(session.message ? { message: session.message } : {}) }, session.status);
   const ownerId = session.user.id;
   try {
-    if (path === "/stats") { if (!isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "not_found" }, 404); return json({ ok: true, ...(await publicCall(env, "stats", {})) }); }
-    if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances, is_boss: isBoss(env, session.verified.telegramUserId) });
+    if (path === "/stats") { if (!isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "not_found" }, 404); return json({ ok: true, ...(await publicCall(env, "stats", { globalFreeDailyLimit: globalFreeDailyLimit(env) })) }); }
+    if (path === "/me") return json({ ok: true, user: session.user, age_confirmed: Boolean(session.user.age_confirmed), balances: session.balances, is_boss: isBoss(env, session.verified.telegramUserId) });
     if (path === "/age-confirm" && request.method === "POST") {
-      if (body.confirmed !== true) return json({ ok: false, error_code: "age_confirmation_required", message: "Подтверди, что тебе есть 18 лет. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.confirmed !== true) return json({ ok: false, error_code: "age_confirmation_required", message: "Поставь галочку «Мне есть 18 лет» и нажми подтверждение." }, 400);
       const r = await publicCall(env, "confirmAge", { ownerId });
-      return json({ ok: true, user: r.user });
+      return json({ ok: true, age_confirmed: Boolean(r.age_confirmed), age_confirmed_at: r.age_confirmed_at ?? null, cached: Boolean(r.cached) });
     }
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);
@@ -179,15 +183,15 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=300" } });
     }
     if (path === "/generations" && request.method === "POST") {
-      if (!session.user.age_confirmed) return json({ ok: false, error_code: "age_confirmation_required", message: "Подтверди, что тебе есть 18 лет. Генерация не запущена, ресурс не списан." }, 403);
+      if (!session.user.age_confirmed) return json({ ok: false, error_code: "age_confirmation_required", message: "Сначала подтверди: «Мне есть 18 лет». Генерация не запущена, ресурс не списан." }, 403);
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
       const boss = isBoss(env, session.verified.telegramUserId);
       // Single-model switch: quality is removed. Free rolling means
-      // two ordinary photos per 24h; pair pricing/free exclusion
+      // two ordinary Muse photos per 24h; pair pricing/free exclusion
       // are enforced again in the store from the validated input count.
-      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Высокое качество, чёткий портрет: 2 обычных фото в день бесплатно, дальше 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
-      if (body.resource !== "paid" && body.resource !== "free_rolling") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери высокое качество. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Все фото высокого качества: 2 обычных в день бесплатно, дальше 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource !== "paid" && body.resource !== "free_rolling") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери создание фото. Генерация не запущена, ресурс не списан." }, 400);
       // Two photos, one generation: validate both inputs the same way
       // before reserving anything. A lone second photo is used as the
       // single input; two photos keep both identities (gender lock in
@@ -205,12 +209,18 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
       const paidLevel = resolvePaidLevel(body.paidLevel);
-      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно только высокое качество: обычное фото — 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
-      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные и стоит 12 кредитов. Генерация не запущена, ресурс не списан." }, 400);
+      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно фото высокого качества: обычное — 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.recipeId && !isKnownRecipe(body.recipeId)) return json({ ok: false, error_code: "recipe_not_found", message: "Образ не найден. Обнови приложение и попробуй ещё раз — генерация не запущена, ресурс не списан." }, 400);
+      if (isPairRecipe(body.recipeId) && inputCount !== 2) return json({ ok: false, error_code: "pair_photos_required", message: "Для парного образа нужны оба фото: твоё и партнёра. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.recipeId && !isPairRecipe(body.recipeId) && inputCount === 2) return json({ ok: false, error_code: "pair_recipe_required", message: "Фото партнёра доступно только в парных образах. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.recipeId && !isPairRecipe(body.recipeId) && inputCount !== 1) return json({ ok: false, error_code: "recipe_photo_required", message: "Добавь своё фото: для этого образа оно обязательно. Генерация не запущена, ресурс не списан." }, 400);
+      if (!body.recipeId && inputCount === 2) return json({ ok: false, error_code: "pair_recipe_required", message: "Фото партнёра доступно только в парных образах. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные: 12 кредитов. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       const preset = recipePrompt(body.recipeId, inputCount);
       if (preset) prompt = preset;
       else if (inputCount === 2) prompt = twoPhotoPrompt(prompt, body.recipeId || null);
+      else prompt = customPrompt(prompt, inputCount);
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
       // Two photos in one Muse Image 2 generation.
       // Pair consent (Selena/Cap, 2026-12-21): two photos need the
@@ -221,12 +231,12 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const secondImageHash = second ? await sha256(second.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount, pairConsent: inputCount === 2 }));
       const bossPaidDailyLimit = Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) > 0 ? Number.parseInt(env.BOSS_PAID_DAILY_LIMIT, 10) : BOSS_PAID_DAILY_LIMIT_DEFAULT;
-      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, secondInputBytes: second?.bytes || null, secondInputHash: secondImageHash, pairConsentConfirmed: inputCount === 2, isBoss: boss, bossPaidDailyLimit, paidLevel: paidLevel?.level || null });
+      const created = await publicCall(env, "createGeneration", { ownerId, prompt, recipeId: body.recipeId || null, resource: body.resource, idempotencyKey, requestHash, hasInput: Boolean(upload.dataUrl), inputBytes: upload.bytes || null, inputHash: imageHash, secondInputBytes: second?.bytes || null, secondInputHash: secondImageHash, pairConsentConfirmed: inputCount === 2, isBoss: boss, bossPaidDailyLimit, globalFreeDailyLimit: globalFreeDailyLimit(env), paidLevel: paidLevel?.level || null });
       if (!created.cached) {
         const run = (async () => { await new Promise(r => setTimeout(r, 100)); return processGenerationJob(env, created.job.id, { prompt, imageDataUrl: upload.dataUrl, secondImageDataUrl: second?.dataUrl || null }); })();
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
-      const { balances } = await publicCall(env, "balances", { ownerId });
+      const { balances } = await publicCall(env, "balances", { ownerId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
       return json({ ok: true, job: created.job, cached: Boolean(created.cached), balances }, created.cached ? 200 : 202);
     }
     const jobMatch = path.match(/^\/generations\/([^/]+)$/);
@@ -238,20 +248,20 @@ export async function handlePublicApi(request, env, url, ctx = null) {
           const claim = await publicCall(env, "claimGeneration", { jobId: r.job.id, claimToken });
           if (claim.claimed) await publicCall(env, "finishGeneration", { jobId: r.job.id, claimToken, outcome: "definite_failure", errorCode: "input_lost_recovery", botUsername: env.PUBLIC_BOT_USERNAME || "PhotoDrotsBot" });
           const after = await publicCall(env, "getJob", { ownerId, jobId: r.job.id });
-          const { balances } = await publicCall(env, "balances", { ownerId });
+          const { balances } = await publicCall(env, "balances", { ownerId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
           return json({ ok: true, job: after.job, assets: after.assets, balances });
         }
         const run = processGenerationJob(env, r.job.id, {});
         if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null)); else run.catch(() => null);
       }
-      const { balances } = await publicCall(env, "balances", { ownerId });
+      const { balances } = await publicCall(env, "balances", { ownerId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
       return json({ ok: true, job: r.job, assets: r.assets, balances });
     }
     if (path === "/assistant" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "assistant", 20); if (limited) return limited;
       if (typeof body.message !== "string" || !body.message.trim()) return json({ ok: false, error_code: "validation_error" }, 400);
       const canned = cannedAssistantReply(body.message, body.mode === "prompt" ? "prompt" : "chat");
-      if (canned) { const { balances } = await publicCall(env, "balances", { ownerId }); return json({ ok: true, text: canned, canned: true, balances }); }
+      if (canned) { const { balances } = await publicCall(env, "balances", { ownerId, globalFreeDailyLimit: globalFreeDailyLimit(env) }); return json({ ok: true, text: canned, canned: true, balances }); }
       if (!assistantAvailable(env)) return json({ ok: false, error_code: "assistant_unavailable" }, 503);
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey || crypto.randomUUID();
       const reserved = await publicCall(env, "reserveAssistant", { ownerId, idempotencyKey });
@@ -297,7 +307,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
-      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (обычное фото — 10 кредитов, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (обычное фото — 10, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
       let invoiceLink = null;
       if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
         const link = await telegramApi(env, "createInvoiceLink", invoice);

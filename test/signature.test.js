@@ -12,11 +12,12 @@ function fixtureBytes() {
 }
 
 describe("raster signature", () => {
-  it("anchor plan: clearly visible ~20% opacity, larger center mark", () => {
+  it("band plan: bottom safe zone, no center anchor", () => {
     const plan = signatureOverlayPlan();
-    expect(plan.anchor.opacity).toBeGreaterThanOrEqual(0.18);
-    expect(plan.anchor.opacity).toBeLessThanOrEqual(0.22);
-    expect(plan.anchor.widthRatio).toBeGreaterThanOrEqual(0.5);
+    expect(plan.anchor).toBeNull();
+    expect(plan.band.position).toBe("bottom_safe_zone");
+    expect(plan.band.opacity).toBeGreaterThan(0.5);
+    expect(plan.band.text).toContain("@PhotoDrotsBot");
   });
 
   it("composite: different bytes, dimensions preserved, clean unchanged", () => {

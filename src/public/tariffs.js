@@ -3,7 +3,11 @@
 // per rolling 24 hours are free, then a single photo costs 10 credits
 // and a pair made from two input photos costs 12 credits.
 export const FREE_GENERATIONS_LIMIT = 2;
-export const FREE_FLOW_DAILY_LIMIT = 50;
+// Global free-flow guard: at most this many non-boss free generations
+// per UTC day across all users (about $0.01 each). Override with env
+// FREE_GENERATIONS_GLOBAL_DAILY_LIMIT; paid generations keep working.
+export const FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT = 50;
+export const GENERATION_COST_USD = 0.01;
 export const FREE_ASSISTANT_LIMIT = 10;
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Legacy Cloudflare Workers AI free pool constants are retained only so
