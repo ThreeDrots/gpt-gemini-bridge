@@ -6,7 +6,7 @@ import { validateUpload } from "../src/public/upload.js";
 import { storeGenerationOutput } from "../src/public/storage.js";
 import { assistantAvailable, askAssistant, cannedAssistantReply } from "../src/public/assistant.js";
 import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
-import { handlePublicApi, processGenerationJob } from "../src/public/routes.js";
+import { handlePublicApi, handlePublicWebhook, processGenerationJob } from "../src/public/routes.js";
 import { signInitDataForTest } from "../src/public/init-data.js";
 import { SHOWCASE_IMAGES } from "../src/public/images.js";
 
@@ -390,5 +390,46 @@ describe("public generator slice 2", () => {
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
       expect(jobs).toBe(3); // solo free + pair max + romantic max; rejects created none
     });
+  });
+
+  it("closed bot: strangers get bot_closed everywhere, boss still works", async () => {
+    const closedEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken", PUBLIC_TELEGRAM_WEBHOOK_SECRET: "whsecret", PUBLIC_BOT_CLOSED: "true", BOSS_TELEGRAM_IDS: "3902" };
+    const mkInit = (id) => signInitDataForTest({ auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id, first_name: "T" }) }, "pubtoken");
+    const strangerInit = await mkInit(3901);
+    const bossInit = await mkInit(3902);
+    const session = (initData) => handlePublicApi(new Request("https://x/public/api/session", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ initData }),
+    }), closedEnv, new URL("https://x/public/api/session"), null);
+    const strangerSession = await session(strangerInit);
+    expect(strangerSession.status).toBe(403);
+    expect((await strangerSession.json()).error_code).toBe("bot_closed");
+    const bossSession = await session(bossInit);
+    expect(bossSession.status).toBe(200);
+    expect((await bossSession.json()).is_boss).toBe(true);
+    const gen = await handlePublicApi(new Request("https://x/public/api/generations", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": strangerInit, "Idempotency-Key": crypto.randomUUID() },
+      body: JSON.stringify({ recipeId: "fireplace", resource: "free_rolling", imageDataUrl: null, hasPhoto: false }),
+    }), closedEnv, new URL("https://x/public/api/generations"), null);
+    expect(gen.status).toBe(403);
+    expect((await gen.json()).error_code).toBe("bot_closed");
+    await inTx((sql) => {
+      const rows = sql.exec(`SELECT telegram_user_id FROM pub_users WHERE telegram_user_id=3901`).toArray();
+      expect(rows).toHaveLength(0);
+    });
+    const sent = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => { sent.push(JSON.parse(opts.body)); return new Response(JSON.stringify({ ok: true }), { headers: { "Content-Type": "application/json" } }); };
+    try {
+      const start = (updateId, fromId) => handlePublicWebhook(new Request("https://x/public/webhook", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "whsecret" },
+        body: JSON.stringify({ update_id: updateId, message: { from: { id: fromId }, chat: { id: fromId }, text: "/start" } }),
+      }), closedEnv);
+      expect((await start(990001, 3901)).status).toBe(200);
+      expect((await start(990002, 3902)).status).toBe(200);
+    } finally { globalThis.fetch = realFetch; }
+    expect(sent).toHaveLength(2);
+    expect(sent[0].text).toContain("временно закрыт");
+    expect(sent[1].text).toContain("3 бесплатные генерации");
+    expect(appHtml()).toContain("bot_closed");
   });
 });

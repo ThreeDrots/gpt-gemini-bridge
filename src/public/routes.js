@@ -1,5 +1,6 @@
 // Public bot webhook + mini-app API. Separate bot token/secret from HQ;
-// no allowlist here, identity comes from verified initData / webhook secret.
+// identity comes from verified initData / webhook secret. While
+// PUBLIC_BOT_CLOSED=true only the boss allowlist may use the bot.
 import { publicCall } from "../../coordinator/client.js";
 import { verifyInitData } from "./init-data.js";
 import { generatePaid } from "./replicate.js";
@@ -22,6 +23,13 @@ async function sha256(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
+const BOT_CLOSED_MESSAGE = "Бот временно закрыт: идёт обновление интерфейса. Загляни позже ❤️";
+function botClosedFor(env, telegramUserId) {
+  return String(env?.PUBLIC_BOT_CLOSED || "").toLowerCase() === "true" && !isBoss(env, telegramUserId);
+}
+function botClosedResponse() {
+  return json({ ok: false, error_code: "bot_closed", message: BOT_CLOSED_MESSAGE }, 403);
+}
 async function telegramApi(env, method, body) {
   const res = await fetch(`https://api.telegram.org/bot${env.PUBLIC_TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -41,11 +49,14 @@ export async function handlePublicWebhook(request, env) {
 
   if (update.pre_checkout_query) {
     const q = update.pre_checkout_query;
-    const { user } = await publicCall(env, "ensureUser", { telegramUserId: q.from.id });
     let ok = true, errorMessage;
-    try {
-      await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
-    } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
+    if (botClosedFor(env, q.from.id)) { ok = false; errorMessage = BOT_CLOSED_MESSAGE; }
+    else {
+      const { user } = await publicCall(env, "ensureUser", { telegramUserId: q.from.id });
+      try {
+        await publicCall(env, "preCheckout", { ownerId: user.id, invoicePayload: q.invoice_payload, currency: q.currency, totalAmount: q.total_amount });
+      } catch { ok = false; errorMessage = "Заказ не найден или сумма не совпадает"; }
+    }
     if (await claimStillMine(env, update, dedup)) await telegramApi(env, "answerPreCheckoutQuery", { pre_checkout_query_id: q.id, ok, ...(errorMessage ? { error_message: errorMessage } : {}) });
     return completeWebhook(env, update, dedup);
   }
@@ -63,11 +74,14 @@ export async function handlePublicWebhook(request, env) {
   if (typeof msg?.text === "string" && msg.from?.id) {
     const start = msg.text.match(/^\/start(?:@\w+)?(?:\s+(\S+))?/);
     if (start) {
-      if (start[1]) await publicCall(env, "creditReferral", { invitedTelegramId: msg.from.id, referralCode: start[1] }).catch(() => null);
-      else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+      const closed = botClosedFor(env, msg.from.id);
+      if (!closed) {
+        if (start[1]) await publicCall(env, "creditReferral", { invitedTelegramId: msg.from.id, referralCode: start[1] }).catch(() => null);
+        else await publicCall(env, "ensureUser", { telegramUserId: msg.from.id });
+      }
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
-        text: "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 3 бесплатные генерации каждые 24 часа.",
+        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 3 бесплатные генерации каждые 24 часа.",
       });
     }
   }
@@ -86,6 +100,7 @@ async function sessionUser(request, env) {
   const initData = request.headers.get("X-Telegram-Init-Data") || "";
   const verified = await verifyInitData(initData, env.PUBLIC_TELEGRAM_BOT_TOKEN);
   if (!verified.ok) return { error: verified.error, status: 401 };
+  if (botClosedFor(env, verified.telegramUserId)) return { error: "bot_closed", status: 403, message: BOT_CLOSED_MESSAGE };
   const { user, balances } = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
   return { user, balances, verified };
 }
@@ -134,12 +149,13 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   if (path === "/session" && request.method === "POST") {
     const verified = await verifyInitData(body.initData || "", env.PUBLIC_TELEGRAM_BOT_TOKEN);
     if (!verified.ok) return json({ ok: false, error_code: verified.error }, 401);
+    if (botClosedFor(env, verified.telegramUserId)) return botClosedResponse();
     if (verified.startParam) await publicCall(env, "creditReferral", { invitedTelegramId: verified.telegramUserId, referralCode: verified.startParam }).catch(() => null);
     const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId });
     return json({ ok: true, user: data.user, balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
   }
   const session = await sessionUser(request, env);
-  if (session.error) return json({ ok: false, error_code: session.error }, session.status);
+  if (session.error) return json({ ok: false, error_code: session.error, ...(session.message ? { message: session.message } : {}) }, session.status);
   const ownerId = session.user.id;
   try {
     if (path === "/stats") { if (!isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "not_found" }, 404); return json({ ok: true, ...(await publicCall(env, "stats", {})) }); }
