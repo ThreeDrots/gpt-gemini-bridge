@@ -442,8 +442,8 @@ describe("Three Drots V8 slice 1", () => {
       runMigrations(sql, MIGRATIONS, now + 1000);
       runMigrations(sql, MIGRATIONS, now + 2000);
 
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(14);
-      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(14);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(26);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM schema_meta`).one().n).toBe(26);
       expect(sql.exec(`SELECT name FROM sqlite_master WHERE type='table' AND name='update_dedup'`).toArray()).toHaveLength(0);
       const inbound = sql.exec(
         `SELECT updateId, taskId, requestHash, status FROM inbound_updates ORDER BY updateId`,

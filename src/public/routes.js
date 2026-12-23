@@ -81,7 +81,7 @@ export async function handlePublicWebhook(request, env) {
       }
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
-        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: 2 обычных фото в день бесплатно на Muse Image 2 1216×1632 без подписи. Дальше обычное фото — 10 кредитов, пара из двух фото — 12 кредитов.",
+        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: 2 обычных фото в день бесплатно, высокое качество без подписи. Дальше обычное фото — 10 кредитов, пара из двух фото — 12 кредитов.",
       });
     }
   }
@@ -161,6 +161,11 @@ export async function handlePublicApi(request, env, url, ctx = null) {
   try {
     if (path === "/stats") { if (!isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "not_found" }, 404); return json({ ok: true, ...(await publicCall(env, "stats", {})) }); }
     if (path === "/me") return json({ ok: true, user: session.user, balances: session.balances, is_boss: isBoss(env, session.verified.telegramUserId) });
+    if (path === "/age-confirm" && request.method === "POST") {
+      if (body.confirmed !== true) return json({ ok: false, error_code: "age_confirmation_required", message: "Подтверди, что тебе есть 18 лет. Генерация не запущена, ресурс не списан." }, 400);
+      const r = await publicCall(env, "confirmAge", { ownerId });
+      return json({ ok: true, user: r.user });
+    }
     if (path === "/gallery") return json({ ok: true, ...(await publicCall(env, "gallery", { ownerId })) });
     const photo = path.match(/^\/photo\/([^/]+)$/);
     if (photo && request.method === "GET") {
@@ -174,14 +179,15 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=300" } });
     }
     if (path === "/generations" && request.method === "POST") {
+      if (!session.user.age_confirmed) return json({ ok: false, error_code: "age_confirmation_required", message: "Подтверди, что тебе есть 18 лет. Генерация не запущена, ресурс не списан." }, 403);
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
       const boss = isBoss(env, session.verified.telegramUserId);
       // Single-model switch: quality is removed. Free rolling means
-      // two ordinary Muse photos per 24h; pair pricing/free exclusion
+      // two ordinary photos per 24h; pair pricing/free exclusion
       // are enforced again in the store from the validated input count.
-      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Все фото создаёт Muse Image 2 1216×1632: 2 обычных в день бесплатно, дальше 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
-      if (body.resource !== "paid" && body.resource !== "free_rolling") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери Muse Image 2. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Высокое качество, чёткий портрет: 2 обычных фото в день бесплатно, дальше 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource !== "paid" && body.resource !== "free_rolling") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери высокое качество. Генерация не запущена, ресурс не списан." }, 400);
       // Two photos, one generation: validate both inputs the same way
       // before reserving anything. A lone second photo is used as the
       // single input; two photos keep both identities (gender lock in
@@ -199,8 +205,8 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
       const paidLevel = resolvePaidLevel(body.paidLevel);
-      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно только фото Muse Image 2 1216×1632: обычное — 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
-      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные: Muse Image 2 1216×1632 за 12 кредитов. Генерация не запущена, ресурс не списан." }, 400);
+      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно только высокое качество: обычное фото — 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные и стоит 12 кредитов. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       const preset = recipePrompt(body.recipeId, inputCount);
       if (preset) prompt = preset;
@@ -291,7 +297,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
-      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (обычное фото Muse Image 2 — 10, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (обычное фото — 10 кредитов, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
       let invoiceLink = null;
       if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
         const link = await telegramApi(env, "createInvoiceLink", invoice);

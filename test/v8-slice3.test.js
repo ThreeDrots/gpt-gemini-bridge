@@ -554,7 +554,7 @@ describe("slice3 audit fixes (Skynet)", () => {
       );
 
       runMigrations(sql, MIGRATIONS, now + 1000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(14);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(26);
       const payload = sql.exec(
         `SELECT normalizedText, participants, visibility FROM task_payloads WHERE taskId='telegram_8001'`,
       ).one();

@@ -8,6 +8,9 @@ export const IDENTITY_PROMPT =
   "Edit the input photo and keep the exact same person: same face, same gender, same age, same beard and hairstyle if present. Do not change identity and do not replace the person with anyone else. New scene and outfit: ";
 
 export const FREE_RECIPES = {
+  new_year_red_velvet: "Elegant adult woman in a red velvet evening dress sitting calmly in a cream armchair beside a decorated Christmas tree, champagne glass held low in both hands, warm window light, festive table nearby, large clearly visible face, natural relaxed pose, photorealistic",
+  new_year_white_bow: "Elegant adult woman in an ivory satin evening gown with a large bow at the back and long gloves, standing beside a flocked white and gold Christmas tree near a fireplace and mirror, plain gift boxes without logos or text, large clearly visible face, natural pose, photorealistic",
+  new_year_couple_tree: "Exactly two adult people in the frame, no more and no fewer: the person from the input photo, unchanged in face, gender, age, beard and hairstyle, sitting together with one invented adult romantic partner on a cream sofa beside a decorated Christmas tree, woman in a red velvet evening dress, man in a dark suit and white shirt, his arm around her shoulders, champagne glasses held low, both faces large and clearly visible, calm natural pose, photorealistic",
   new_year_glamour: "New Year glamour portrait, elegant festive evening outfit, champagne glass, decorated Christmas tree, golden lights, photorealistic",
   tree_party: "Joyful New Year party by decorated Christmas tree, elegant festive party outfit, confetti, garlands, photorealistic",
   fireplace: "Cozy evening by fireplace, cream knitted sweater, cocoa mug, snow outside window, photorealistic",
@@ -39,6 +42,8 @@ export const TWO_PHOTO_IDENTITY_PROMPT =
   "Use both input photos and keep both people exactly themselves: exactly two adult people in the frame, no more and no fewer. The person from the first input photo keeps their own face, gender, age, beard and hairstyle; the person from the second input photo keeps their own face, gender, age, beard and hairstyle. A man remains a man and a woman remains a woman. Never swap their faces, genders or identities between the two input photos, and do not replace either person with anyone else. New scene and outfits for both: ";
 export const COUPLE_TWO_PHOTO_SCENE =
   "the two of them together as a romantic couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic";
+export const NEW_YEAR_COUPLE_TWO_PHOTO_SCENE =
+  "the two of them sitting together on a cream sofa beside a decorated Christmas tree, woman in a red velvet evening dress, man in a dark suit and white shirt, his arm around her shoulders, champagne glasses held low, both faces large and clearly visible, calm natural pose, photorealistic";
 
 // Romantic pair look (Selena soft version, Cap 2026-12-21).
 // Prompt mirrors the passed max test,
@@ -63,7 +68,7 @@ export function recipePrompt(recipeId, inputCount = 1) {
   if (isMaxOnlyRecipe(recipeId)) return maxRecipePrompt(recipeId, inputCount);
   const preset = FREE_RECIPES[recipeId];
   if (!preset) return null;
-  if (inputCount >= 2) return TWO_PHOTO_IDENTITY_PROMPT + (recipeId === "couple" ? COUPLE_TWO_PHOTO_SCENE : preset);
+  if (inputCount >= 2) return TWO_PHOTO_IDENTITY_PROMPT + (recipeId === "couple" ? COUPLE_TWO_PHOTO_SCENE : recipeId === "new_year_couple_tree" ? NEW_YEAR_COUPLE_TWO_PHOTO_SCENE : preset);
   if (inputCount === 1) return IDENTITY_PROMPT + preset;
   return preset;
 }
@@ -76,6 +81,7 @@ export const freeRecipePrompt = recipePrompt;
 export function twoPhotoPrompt(prompt, recipeId = null) {
   if (isMaxOnlyRecipe(recipeId)) return maxRecipePrompt(recipeId, 2);
   if (recipeId === "couple") return TWO_PHOTO_IDENTITY_PROMPT + COUPLE_TWO_PHOTO_SCENE;
+  if (recipeId === "new_year_couple_tree") return TWO_PHOTO_IDENTITY_PROMPT + NEW_YEAR_COUPLE_TWO_PHOTO_SCENE;
   const text = String(prompt || "").trim();
   return text.startsWith(TWO_PHOTO_IDENTITY_PROMPT) ? text : TWO_PHOTO_IDENTITY_PROMPT + text;
 }

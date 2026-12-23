@@ -16,10 +16,17 @@ export function ensureUser(sql, telegramUserId, now = Date.now()) {
       id, telegramUserId, crypto.randomUUID().replaceAll("-", "").slice(0, 16), now);
     user = one(sql, `SELECT * FROM pub_users WHERE id=?`, id);
   } else if (user.status === 'deleted') {
-    sql.exec(`UPDATE pub_users SET status='active', deleted_at=NULL, referral_code=? WHERE id=?`, crypto.randomUUID().replaceAll("-", "").slice(0, 16), user.id);
+    sql.exec(`UPDATE pub_users SET status='active', deleted_at=NULL, age_confirmed_at=NULL, referral_code=? WHERE id=?`, crypto.randomUUID().replaceAll("-", "").slice(0, 16), user.id);
     user = one(sql, `SELECT * FROM pub_users WHERE id=?`, user.id);
   }
   return user;
+}
+
+export function confirmAge(sql, ownerId, now = Date.now()) {
+  const user = one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId);
+  if (!user) return { error: "not_found", status: 404 };
+  if (!user.age_confirmed_at) sql.exec(`UPDATE pub_users SET age_confirmed_at=? WHERE id=? AND age_confirmed_at IS NULL`, now, ownerId);
+  return { ok: true, user: one(sql, `SELECT * FROM pub_users WHERE id=?`, ownerId) };
 }
 
 function rollingState(sql, ownerId, resourceKind, limit, now) {
@@ -68,6 +75,8 @@ function consumeFreePool(sql, jobId) {
 // (owner, idempotency_key); same key + other hash = conflict.
 export function createGeneration(sql, { ownerId, prompt, recipeId = null, resource, idempotencyKey, requestHash, hasInput = false, inputBytes = null, inputHash = null, secondInputBytes = null, secondInputHash = null, pairConsentConfirmed = false, isBoss = false, bossPaidDailyLimit = BOSS_PAID_DAILY_LIMIT_DEFAULT, paidLevel = null, now = Date.now() }) {
   const inputCount = hasInput ? (secondInputHash ? 2 : 1) : 0;
+  const owner = one(sql, `SELECT age_confirmed_at FROM pub_users WHERE id=?`, ownerId);
+  if (!owner?.age_confirmed_at) return { error: "age_confirmation_required", status: 403 };
   const existing = one(sql, `SELECT * FROM pub_generation_jobs WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
   if (existing) {
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };

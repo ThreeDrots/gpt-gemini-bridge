@@ -532,5 +532,15 @@ export const MIGRATIONS = [
       sql.exec(`CREATE TABLE IF NOT EXISTS pub_assistant_log (id TEXT NOT NULL PRIMARY KEY, owner_user_id TEXT NOT NULL, source TEXT, event_id TEXT, provider TEXT, model TEXT, outcome TEXT NOT NULL, error_code TEXT, created_at INTEGER NOT NULL);`);
       sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (25, 'v25_assistant_provider_journal', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ chain: ['groq', 'openrouter', 'gemini'] }), migrationNow);
     }
+  },
+  {
+    version: 26,
+    apply(sql, migrationNow) {
+      // 18+ confirmation at first entry (Olegs, 2026-12-23): generation
+      // is blocked server-side until the user confirms they are adult.
+      const cols = sql.exec(`PRAGMA table_info(pub_users)`).toArray().map(r => r.name);
+      if (!cols.includes('age_confirmed_at')) sql.exec(`ALTER TABLE pub_users ADD COLUMN age_confirmed_at INTEGER;`);
+      sql.exec(`INSERT INTO migration_audit (migrationVersion, event, detail, createdAt) VALUES (26, 'v26_age_confirmation', ?, ?) ON CONFLICT(migrationVersion, event) DO NOTHING`, JSON.stringify({ ageConfirmedAt: true }), migrationNow);
+    }
   }
 ];

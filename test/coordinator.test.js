@@ -35,7 +35,7 @@ describe("ThreeDrotsCoordinator V21 Lifecycle", () => {
       state.storage.transactionSync(() => runMigrations(state.storage.sql, MIGRATIONS));
 
       const version = state.storage.sql.exec(`SELECT MAX(version) as v FROM schema_meta`).one().v;
-      expect(version).toBe(14);
+      expect(version).toBe(26);
 
       const idem1 = state.storage.sql.exec(`SELECT status, scope FROM idempotency_keys WHERE requestHash = 'h1'`).one();
       expect(idem1.status).toBe('failed');

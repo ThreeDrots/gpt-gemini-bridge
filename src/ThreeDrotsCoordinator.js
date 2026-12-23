@@ -327,8 +327,9 @@ export class ThreeDrotsCoordinator extends DurableObject {
       switch (action) {
         case "ensureUser": {
           const user = pub.ensureUser(sql, payload.telegramUserId, now);
-          return { ok: true, data: { user: { id: user.id, referral_code: user.referral_code }, balances: pub.getBalances(sql, user.id, now) } };
+          return { ok: true, data: { user: { id: user.id, referral_code: user.referral_code, age_confirmed: Boolean(user.age_confirmed_at) }, balances: pub.getBalances(sql, user.id, now) } };
         }
+        case "confirmAge": { const r = pub.confirmAge(sql, payload.ownerId, now); return r.error ? r : { ok: true, data: { user: { id: r.user.id, referral_code: r.user.referral_code, age_confirmed: Boolean(r.user.age_confirmed_at) } } }; }
         case "balances": return { ok: true, data: { balances: pub.getBalances(sql, payload.ownerId, now) } };
         case "createGeneration": { const r = pub.createGeneration(sql, { ...payload, now }); return r.error ? r : { ok: true, data: r }; }
         case "markRunning": pub.markGenerationRunning(sql, payload.jobId, now); return { ok: true, data: {} };

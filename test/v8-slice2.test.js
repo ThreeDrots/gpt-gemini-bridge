@@ -438,7 +438,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       expect(before.tombstones.map((r) => r.sourceStatus)).toEqual(["unknown", "completed", "failed"]);
 
       runMigrations(sql, MIGRATIONS, now + 1000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(14);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(26);
       // All pre-existing values survive the table rebuilds byte for byte.
       expect(snapshot()).toEqual(before);
       // Legacy completed is not backfilled into invented deliveries.
@@ -458,7 +458,7 @@ describe("Three Drots V8 slice 2 outbox", () => {
       // Rerunning the full migration set changes nothing.
       runMigrations(sql, MIGRATIONS, now + 2000);
       runMigrations(sql, MIGRATIONS, now + 3000);
-      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(14);
+      expect(sql.exec(`SELECT MAX(version) AS v FROM schema_meta`).one().v).toBe(26);
       expect(snapshot()).toEqual(before);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM delivery_outbox`).one().n).toBe(0);
       expect(sql.exec(`SELECT COUNT(*) AS n FROM migration_audit WHERE migrationVersion=9`).one().n).toBe(1);

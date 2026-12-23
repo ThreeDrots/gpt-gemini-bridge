@@ -15,6 +15,7 @@ async function inTx(fn) {
   return runInDurableObject(stub(), (instance) =>
     instance.ctx.storage.transactionSync(() => fn(instance.ctx.storage.sql)));
 }
+function adult(sql,user,now){pub.confirmAge(sql,user.id,now);return pub.ensureUser(sql,user.telegram_user_id,now);}
 const T0 = Date.UTC(2026, 11, 19, 14, 0, 0);
 function seedLegacyFreeJob(sql, ownerId, key, now = T0) {
   const id = "job_legacy_" + key;
@@ -33,7 +34,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("mainGrid");
     // Heads fully in frame on the 4:3 main grid: per-card object-position
     expect(html).toContain('object-position:center ');
-    expect(RECIPES.filter(r => r.section === "main").map(r => r.pos)).toEqual([10,0,0,38,42,10,0,0,0]);
+    expect(RECIPES.filter(r => r.section === "main").map(r => r.pos)).toEqual([0,0,0,10,0,0,38,42,10,0,0,0]);
     expect(html).toContain('id="photoSlots" class="photoSlots"');
     expect(html).toContain('id="photoSlot"');
     expect(html).toContain('id="photo2Slot"');
@@ -52,20 +53,20 @@ describe("public generator slice 2", () => {
     expect(html.indexOf("pairConsentWrap")).toBeLessThan(html.indexOf('id="resource"'));
     expect(html.indexOf('id="resource"')).toBeLessThan(html.indexOf('id="generate"'));
     expect(html).toContain("secondImageDataUrl");
-    expect(html).toContain("(пара из двух фото — Muse Image 2 1216×1632 · 12 кредитов)");
+    expect(html).toContain("(пара из двух фото · 12 кредитов)"); expect(html).not.toContain("Muse Image"); expect(html).toContain("Мне есть 18 лет"); expect(html).toContain("/age-confirm");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
     // Caption rule: every pair card gets it via the pair flag, ordinary cards do not
-    expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["romantic_evening","couple"]);
+    expect(RECIPES.filter(r => r.pair).map(r => r.id)).toEqual(["new_year_couple_tree","romantic_evening","couple"]);
     expect(RECIPES.filter(r => r.section === "catalog")[0].id).toBe("romantic_evening");
     expect(RECIPES.find(r => r.id === "romantic_evening").maxOnly).toBe(true);
-    expect(RECIPES.filter(r => !r.pair)).toHaveLength(14);
+    expect(RECIPES.filter(r => !r.pair)).toHaveLength(16);
     expect(html).toContain("r.pair?");
     expect(html).not.toContain('r.id==="couple"');
     // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
     expect(html).toContain('id="pairConsentWrap" style="display:none;');
     expect(html).toContain('const pairMode=manualPair||!!photo2DataUrl;');
-    expect(html).toContain("Пара из двух фото — Muse Image 2");
+    expect(html).toContain("Пара из двух фото — 12 кредитов");
     expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=3");
     expect(html).not.toContain("платный образ");
@@ -87,9 +88,9 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("FLUX");
     expect(html).toContain("free_rolling");
     expect(html).not.toContain("paid_quality");
-    expect(html).toContain("Muse Image 2 · 1216×1632 · 2 обычных бесплатно в день · дальше 10 · пара 12");
-    expect(RECIPES).toHaveLength(16);
-    expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
+    expect(html).toContain("Высокое качество · чёткий портрет · 2 обычных бесплатно в день · дальше 10 · пара 12");
+    expect(RECIPES).toHaveLength(19); expect(RECIPES.slice(0,3).map(r=>r.id)).toEqual(["new_year_red_velvet","new_year_white_bow","new_year_couple_tree"]);
+    expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["new_year_red_velvet","new_year_white_bow","new_year_couple_tree","fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
     for (const r of RECIPES) {
       const img = await worker.fetch(new Request("https://x" + r.img), {});
       expect(img.status).toBe(200);
@@ -154,7 +155,7 @@ describe("public generator slice 2", () => {
 
   it("queue claim: exactly one processor, stale reclaim, polling view", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2001, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2001, T0));
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "q1", requestHash: "h", isBoss: true, now: T0 });
       const first = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t1", now: T0 });
       const second = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t2", now: T0 + 1000 });
@@ -163,7 +164,7 @@ describe("public generator slice 2", () => {
       const stale = pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "t3", now: T0 + 6 * 60 * 1000 });
       expect(stale.claimed).toBe(true);
       expect(pub.getJobForOwner(sql, u.id, a.job.id).job.status).toBe("running");
-      const stranger = pub.ensureUser(sql, 2002, T0);
+      const stranger = adult(sql, pub.ensureUser(sql, 2002, T0));
       expect(pub.getJobForOwner(sql, stranger.id, a.job.id).error).toBe("forbidden_owner");
     });
   });
@@ -177,7 +178,7 @@ describe("public generator slice 2", () => {
     });
     expect(ok.text).toBe("Привет!");
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2003, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2003, T0));
       for (let i = 0; i < 10; i++) {
         const r = pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: `a${i}`, now: T0 });
         expect(r.source).toBe("free_rolling");
@@ -185,7 +186,7 @@ describe("public generator slice 2", () => {
       }
       expect(pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: "a11", now: T0 }).error).toBe("insufficient_resource");
       expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_assistant_messages.available).toBe(10);
-      const u2 = pub.ensureUser(sql, 2004, T0);
+      const u2 = adult(sql, pub.ensureUser(sql, 2004, T0));
       const r = pub.reserveAssistant(sql, { ownerId: u2.id, idempotencyKey: "b1", now: T0 });
       pub.settleAssistant(sql, { ownerId: u2.id, source: r.source, eventId: r.eventId, success: false, now: T0 });
       expect(pub.getBalances(sql, u2.id, T0).free_assistant_messages.available).toBe(10);
@@ -226,7 +227,7 @@ describe("public generator slice 2", () => {
     expect(r.errorCode).toBe("ASSISTANT_POOL_EXHAUSTED");
     expect(r.provider).toBeNull();
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2007, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2007, T0));
       const res = pub.reserveAssistant(sql, { ownerId: u.id, idempotencyKey: "chain1", now: T0 });
       pub.settleAssistant(sql, { ownerId: u.id, source: res.source, eventId: res.eventId, success: false, provider: null, errorCode: r.errorCode, now: T0 });
       expect(pub.getBalances(sql, u.id, T0).free_assistant_messages.available).toBe(10);
@@ -255,7 +256,7 @@ describe("public generator slice 2", () => {
 
   it("rate limit per user bucket", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2005, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2005, T0));
       for (let i = 0; i < 3; i++) {
         expect(pub.checkRateLimit(sql, { ownerId: u.id, bucket: "generations", limit: 3, windowMs: 60000, now: T0 + i }).allowed).toBe(true);
       }
@@ -269,7 +270,7 @@ describe("public generator slice 2", () => {
 
   it("delete asset and account wipe public data", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2006, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2006, T0));
       const a = seedLegacyFreeJob(sql, u.id, "d1");
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "pub/u/job/clean.jpg", signedUrl: "pub/u/job/signed.jpg", storageProvider: "r2", signatureStatus: "overlay_plan_only", now: T0 });
       expect(done.assets[0].signature_status).toBe("overlay_plan_only");
@@ -315,6 +316,7 @@ describe("public generator slice 2", () => {
       method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData, "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify(body),
     }), testEnv, new URL("https://x/public/api/generations"), null);
+    await inTx((sql) => adult(sql, pub.ensureUser(sql, 3001, Date.now())));
     const lost = await call({ recipeId: "street_fashion", resource: "paid", paidLevel: "max", imageDataUrl: null, hasPhoto: true });
     expect(lost.status).toBe(400);
     expect((await lost.json()).error_code).toBe("upload_missing");
@@ -322,7 +324,7 @@ describe("public generator slice 2", () => {
     expect(corrupt.status).toBe(400);
     expect((await corrupt.json()).error_code).toBe("upload_invalid");
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 3001, Date.now());
+      const u = adult(sql, pub.ensureUser(sql, 3001, Date.now()));
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
       expect(jobs).toBe(0);
       expect(pub.getBalances(sql, u.id).photo_credits).toBe(0);
@@ -333,6 +335,7 @@ describe("public generator slice 2", () => {
     const initData = await signInitDataForTest(
       { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 3003, first_name: "F" }) }, "pubtoken");
     const testEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken", BOSS_TELEGRAM_IDS: "3003" };
+    await inTx((sql) => adult(sql, pub.ensureUser(sql, 3003, Date.now())));
     const res = await handlePublicApi(new Request("https://x/public/api/generations", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData, "Idempotency-Key": crypto.randomUUID() },
       body: JSON.stringify({ recipeId: "fireplace", resource: "paid", paidLevel: "max", imageDataUrl: null, hasPhoto: false }),
@@ -347,7 +350,7 @@ describe("public generator slice 2", () => {
 
   it("processing crash lands in journal as coded definite failure, refunded", async () => {
     const jobId = await inTx((sql) => {
-      const u = pub.ensureUser(sql, 3002, Date.now());
+      const u = adult(sql, pub.ensureUser(sql, 3002, Date.now()));
       const a = seedLegacyFreeJob(sql, u.id, "crash1", Date.now());
       return a.job.id;
     });
@@ -370,6 +373,7 @@ describe("public generator slice 2", () => {
     }), testEnv, new URL("https://x/public/api/generations"), null);
     const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["suit-kap"];
     const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover"];
+    await inTx((sql) => adult(sql, pub.ensureUser(sql, 3005, Date.now())));
     const corruptSecond = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: "data:image/jpeg;base64," + "A".repeat(2000), hasSecondPhoto: true });
     expect(corruptSecond.status).toBe(400);
     expect((await corruptSecond.json()).error_code).toBe("upload_invalid");
@@ -415,7 +419,7 @@ describe("public generator slice 2", () => {
     expect(romanticBody.job.prompt_snapshot).toContain("same face, same gender");
     expect(romanticBody.job.prompt_snapshot).not.toContain("client text");
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 3005, Date.now());
+      const u = adult(sql, pub.ensureUser(sql, 3005, Date.now()));
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
       expect(jobs).toBe(4); // solo + pair + romantic free + romantic paid; rejects created none
     });
@@ -458,8 +462,20 @@ describe("public generator slice 2", () => {
     } finally { globalThis.fetch = realFetch; }
     expect(sent).toHaveLength(2);
     expect(sent[0].text).toContain("временно закрыт");
-    expect(sent[1].text).toContain("Muse Image 2");
+    expect(sent[1].text).not.toContain("Muse Image"); expect(sent[1].text).toContain("высокое качество");
     expect(sent[1].text).toContain("2 обычных фото в день бесплатно");
     expect(appHtml()).toContain("bot_closed");
+  });
+
+  it("18+ gate: generation blocked until confirmation, then allowed", async () => {
+    await inTx((sql) => {
+      const u = pub.ensureUser(sql, 3999, T0);
+      expect(u.age_confirmed_at).toBeFalsy();
+      expect(pub.createGeneration(sql,{ownerId:u.id,prompt:"x",resource:"free_rolling",paidLevel:"max",idempotencyKey:"age1",requestHash:"h",now:T0}).error).toBe("age_confirmation_required");
+      expect(pub.getBalances(sql,u.id,T0).free_generations.available).toBe(2);
+      const confirmed = pub.confirmAge(sql,u.id,T0);
+      expect(confirmed.user.age_confirmed_at).toBe(T0);
+      expect(pub.createGeneration(sql,{ownerId:u.id,prompt:"x",resource:"free_rolling",paidLevel:"max",idempotencyKey:"age2",requestHash:"h",now:T0}).error).toBeUndefined();
+    });
   });
 });

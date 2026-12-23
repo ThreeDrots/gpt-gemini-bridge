@@ -14,6 +14,7 @@ async function inTx(fn) {
   return runInDurableObject(stub(), (instance) =>
     instance.ctx.storage.transactionSync(() => fn(instance.ctx.storage.sql)));
 }
+function adult(sql,user,now){pub.confirmAge(sql,user.id,now);return pub.ensureUser(sql,user.telegram_user_id,now);}
 const T0 = Date.UTC(2026, 11, 19, 12, 0, 0);
 function grantCredits(sql, ownerId, amount, now = T0) {
   sql.exec(`INSERT INTO pub_balances (owner_user_id, resource_kind, available, reserved, updated_at) VALUES (?, 'photo_credits', ?, 0, ?)
@@ -38,7 +39,7 @@ describe("public generator slice 1", () => {
 
   it("single model: 2 free Muse photos, quality rejected, paid single 10", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 1001, T0);
+      const u = adult(sql, pub.ensureUser(sql, 1001, T0));
       grantCredits(sql, u.id, 26);
       expect(FREE_GENERATIONS_LIMIT).toBe(2);
       expect(pub.getBalances(sql, u.id, T0).free_generations).toMatchObject({ available: 2, limit: 2 });
@@ -63,7 +64,7 @@ describe("public generator slice 1", () => {
 
   it("free Muse limit: two per 24h, failure returns slot, third rejected", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 1010, T0);
+      const u = adult(sql, pub.ensureUser(sql, 1010, T0));
       for (let i = 0; i < 2; i++) {
         const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "free-limit-" + i, requestHash: "h" + i, now: T0 });
         expect(a.error).toBeUndefined();
@@ -73,7 +74,7 @@ describe("public generator slice 1", () => {
       expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(0);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "free-limit-3", requestHash: "h3", now: T0 }).error).toBe("insufficient_resource");
       expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000 + 1).free_generations.available).toBe(2);
-      const v = pub.ensureUser(sql, 1011, T0);
+      const v = adult(sql, pub.ensureUser(sql, 1011, T0));
       const failed = pub.createGeneration(sql, { ownerId: v.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "free-fail", requestHash: "hf", now: T0 });
       pub.claimGeneration(sql, { jobId: failed.job.id, claimToken: "ct-free-fail", now: T0 });
       pub.finishGeneration(sql, { jobId: failed.job.id, claimToken: "ct-free-fail", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
@@ -83,7 +84,7 @@ describe("public generator slice 1", () => {
 
   it("definite failure refunds, unknown holds reserve", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 1002, T0);
+      const u = adult(sql, pub.ensureUser(sql, 1002, T0));
       grantCredits(sql, u.id, 26);
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "f1", requestHash: "h", now: T0 });
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const failed = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
@@ -99,8 +100,8 @@ describe("public generator slice 1", () => {
 
   it("owner isolation: foreign asset and sealed clean original forbidden", async () => {
     await inTx((sql) => {
-      const owner = pub.ensureUser(sql, 1003, T0);
-      const stranger = pub.ensureUser(sql, 1004, T0);
+      const owner = adult(sql, pub.ensureUser(sql, 1003, T0));
+      const stranger = adult(sql, pub.ensureUser(sql, 1004, T0));
       const a = seedLegacyFreeJob(sql, owner.id, "o1");
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/2.jpg", now: T0 });
       expect(pub.getAssetForOwner(sql, stranger.id, done.assets[0].id).error).toBe("forbidden_owner");
@@ -112,7 +113,7 @@ describe("public generator slice 1", () => {
 
   it("Stars payment idempotent: double webhook grants once, 100 package = 100 credits + 100 messages", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 1005, T0);
+      const u = adult(sql, pub.ensureUser(sql, 1005, T0));
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_100", now: T0 });
       const pay = { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 100, telegramPaymentChargeId: "charge_1", now: T0 };
       expect(pub.validatePreCheckout(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 100, now: T0 }).ok).toBe(true);
@@ -130,12 +131,12 @@ describe("public generator slice 1", () => {
 
   it("HD unlock ticket still works; referral +5 only after friend first payment", async () => {
     await inTx((sql) => {
-      const inviter = pub.ensureUser(sql, 1006, T0);
+      const inviter = adult(sql, pub.ensureUser(sql, 1006, T0));
       const r1 = pub.creditReferral(sql, { invitedTelegramId: 1007, referralCode: inviter.referral_code, now: T0 });
       expect(r1).toMatchObject({ credited: false, attributed: true });
       expect(pub.getBalances(sql, inviter.id, T0).photo_credits).toBe(0);
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(0);
-      const friend = pub.ensureUser(sql, 1007, T0);
+      const friend = adult(sql, pub.ensureUser(sql, 1007, T0));
       const { order } = pub.createOrder(sql, { ownerId: friend.id, packageCode: "stars_10", now: T0 });
       const paid = pub.applySuccessfulPayment(sql, { ownerId: friend.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 10, telegramPaymentChargeId: "charge_friend_10", now: T0 });
       expect(paid.referral_reward).toMatchObject({ inviter_user_id: inviter.id, credits: 5 });
@@ -208,7 +209,7 @@ describe("public generator slice 1", () => {
     expect(PACKAGES.stars_12).toMatchObject({ stars: 12, credits: 12 });
     expect(PACKAGES.stars_100).toMatchObject({ stars: 100, credits: 100, assistantMessages: 100 });
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2005, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2005, T0));
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_10", now: T0 });
       pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 10, telegramPaymentChargeId: "charge_10", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(10);
@@ -236,7 +237,7 @@ describe("public generator slice 1", () => {
 
   it("old 7-star order snapshot still fulfills; old frame unlock costs 7", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2007, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2007, T0));
       sql.exec(`INSERT INTO pub_orders (id, owner_user_id, package_code, stars_amount, entitlements_snapshot, invoice_payload, status, created_at, expires_at)
         VALUES ('order_old_7', ?, 'stars_7', 7, ?, 'puborder:order_old_7', 'created', ?, ?)`, u.id, JSON.stringify({ code: "stars_7", stars: 7, credits: 7, assistantMessages: 0 }), T0, T0 + 3600000);
       pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: "puborder:order_old_7", currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_old_7", now: T0 });
@@ -257,7 +258,7 @@ describe("public generator slice 1", () => {
 
   it("migration v22: legacy photo credits convert x13 incl. reserved job", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2008, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2008, T0));
       sql.exec(`INSERT INTO pub_balances (owner_user_id, resource_kind, available, reserved, updated_at) VALUES (?, 'photo_credits', 2, 1, ?)`, u.id, T0);
       sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, idempotency_key, request_hash, created_at, paid_level, credit_amount) VALUES ('job_legacy_v22', ?, 'paid_clean', 'paid', 'queued', 'x', 'legacyv22', 'h', ?, 'quality', NULL)`, u.id, T0);
       MIGRATIONS.find(m => m.version === 22).apply(sql, T0);
@@ -278,7 +279,7 @@ describe("public generator slice 1", () => {
     expect(isBoss({ BOSS_TELEGRAM_IDS: "111" }, 222)).toBe(false);
     expect(isBoss({}, 111)).toBe(false);
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2001, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2001, T0));
       const bossFree = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "bossfree", requestHash: "h", isBoss: true, now: T0 });
       expect(bossFree.error).toBeUndefined(); expect(bossFree.job.kind).toBe("paid_clean"); expect(bossFree.job.resource_kind).toBe("boss");
       expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
@@ -309,18 +310,18 @@ describe("public generator slice 1", () => {
 
   it("look presets: identity locked server-side, outfits gender-neutral", async () => {
     const ids = Object.keys(FREE_RECIPES);
-    expect(ids).toHaveLength(20);
+    expect(ids).toHaveLength(23);
     for (const id of ids) {
       const prompt = freeRecipePrompt(id);
       expect(prompt.startsWith(IDENTITY_PROMPT)).toBe(true);
       expect(prompt).toContain("same face, same gender, same age");
-      expect(prompt.toLowerCase()).not.toMatch(/dress|skirt|swimsuit|leggings|woman|girl/);
+      if (!id.startsWith("new_year_")) expect(prompt.toLowerCase()).not.toMatch(/dress|skirt|swimsuit|leggings|woman|girl/);
     }
   });
 
   it("boss Muse daily cap on paid resource, free boss job does not consume counter", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2002, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2002, T0));
       for (let i = 0; i < 2; i++) {
         const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "cap" + i, requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
         expect(a.error).toBeUndefined();
@@ -335,7 +336,7 @@ describe("public generator slice 1", () => {
   it("legacy free pool reserve releases on failure; new free Muse does not use pool", async () => {
     const day = T0 + 5 * 24 * 3600 * 1000;
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2003, day);
+      const u = adult(sql, pub.ensureUser(sql, 2003, day));
       const newFree = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", paidLevel: "max", idempotencyKey: "pool-new", requestHash: "h", now: day });
       expect(newFree.error).toBeUndefined(); expect(newFree.job.kind).toBe("paid_clean");
       const dayStr = new Date(day).toISOString().slice(0, 10);
@@ -361,7 +362,7 @@ describe("public generator slice 1", () => {
 
   it("journal: input flag/bytes/hash, recipe and actual prompt with identity", async () => {
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2004, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2004, T0));
       grantCredits(sql, u.id, 26);
       const prompt = freeRecipePrompt("street_fashion");
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "street_fashion", resource: "paid", paidLevel: "max", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
@@ -391,7 +392,7 @@ describe("public generator slice 1", () => {
     expect(ok.outcome).toBe("success");
     expect(aiPrompt).toContain("A man remains a man and a woman remains a woman");
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2009, T0);
+      const u = adult(sql, pub.ensureUser(sql, 2009, T0));
       grantCredits(sql, u.id, 12);
       const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
       expect(a.error).toBeUndefined();
