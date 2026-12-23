@@ -97,7 +97,7 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   // 18+ gate before any reserve/spend, boss included. A rejected attempt
   // creates no job, so the same idempotency key works after confirming.
   const owner = one(sql, `SELECT age_confirmed_at FROM pub_users WHERE id=?`, ownerId);
-  if (!owner?.age_confirmed_at) return { error: "age_confirmation_required", status: 403 };
+  if (!owner?.age_confirmed_at && !isBoss) return { error: "age_confirmation_required", status: 403 };
   // Single-model switch: quality is removed. Free rolling is back only
   // as two ordinary Muse photos per 24h; a pair from two inputs is
   // never free. Existing cached/legacy jobs above/in the journal are

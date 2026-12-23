@@ -85,7 +85,7 @@ export async function handlePublicWebhook(request, env) {
       }
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
-        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: 2 обычных фото в день бесплатно, высокое качество без подписи. Дальше обычное фото — 10 кредитов, пара из двух фото — 12 кредитов.",
+        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: 2 обычных фото в день бесплатно, высокое качество без подписи. Дальше обычное фото — 10 ⭐, пара из двух фото — 12 ⭐.",
       });
     }
   }
@@ -157,7 +157,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
     if (botClosedFor(env, verified.telegramUserId)) return botClosedResponse();
     if (verified.startParam) await publicCall(env, "creditReferral", { invitedTelegramId: verified.telegramUserId, referralCode: verified.startParam }).catch(() => null);
     const data = await publicCall(env, "ensureUser", { telegramUserId: verified.telegramUserId, globalFreeDailyLimit: globalFreeDailyLimit(env) });
-    return json({ ok: true, user: data.user, age_confirmed: Boolean(data.user.age_confirmed), balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
+    return json({ ok: true, user: data.user, age_confirmed: Boolean(data.user.age_confirmed) || isBoss(env, verified.telegramUserId), balances: data.balances, is_boss: isBoss(env, verified.telegramUserId), server_time: Date.now() });
   }
   const session = await sessionUser(request, env);
   if (session.error) return json({ ok: false, error_code: session.error, ...(session.message ? { message: session.message } : {}) }, session.status);
@@ -183,14 +183,14 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "image/jpeg", "Cache-Control": "private, max-age=300" } });
     }
     if (path === "/generations" && request.method === "POST") {
-      if (!session.user.age_confirmed) return json({ ok: false, error_code: "age_confirmation_required", message: "Сначала подтверди: «Мне есть 18 лет». Генерация не запущена, ресурс не списан." }, 403);
+      if (!session.user.age_confirmed && !isBoss(env, session.verified.telegramUserId)) return json({ ok: false, error_code: "age_confirmation_required", message: "Сначала подтверди: «Мне есть 18 лет». Генерация не запущена, ресурс не списан." }, 403);
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
       const boss = isBoss(env, session.verified.telegramUserId);
       // Single-model switch: quality is removed. Free rolling means
       // two ordinary Muse photos per 24h; pair pricing/free exclusion
       // are enforced again in the store from the validated input count.
-      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Все фото высокого качества: 2 обычных в день бесплатно, дальше 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Все фото высокого качества: 2 обычных в день бесплатно, дальше 10 ⭐, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
       if (body.resource !== "paid" && body.resource !== "free_rolling") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери создание фото. Генерация не запущена, ресурс не списан." }, 400);
       // Two photos, one generation: validate both inputs the same way
       // before reserving anything. A lone second photo is used as the
@@ -209,13 +209,13 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
       const paidLevel = resolvePaidLevel(body.paidLevel);
-      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно фото высокого качества: обычное — 10 кредитов, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
+      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Доступно фото высокого качества: обычное — 10 ⭐, пара из двух фото — 12. Генерация не запущена, ресурс не списан." }, 400);
       if (body.recipeId && !isKnownRecipe(body.recipeId)) return json({ ok: false, error_code: "recipe_not_found", message: "Образ не найден. Обнови приложение и попробуй ещё раз — генерация не запущена, ресурс не списан." }, 400);
       if (isPairRecipe(body.recipeId) && inputCount !== 2) return json({ ok: false, error_code: "pair_photos_required", message: "Для парного образа нужны оба фото: твоё и партнёра. Генерация не запущена, ресурс не списан." }, 400);
       if (body.recipeId && !isPairRecipe(body.recipeId) && inputCount === 2) return json({ ok: false, error_code: "pair_recipe_required", message: "Фото партнёра доступно только в парных образах. Генерация не запущена, ресурс не списан." }, 400);
       if (body.recipeId && !isPairRecipe(body.recipeId) && inputCount !== 1) return json({ ok: false, error_code: "recipe_photo_required", message: "Добавь своё фото: для этого образа оно обязательно. Генерация не запущена, ресурс не списан." }, 400);
       if (!body.recipeId && inputCount === 2) return json({ ok: false, error_code: "pair_recipe_required", message: "Фото партнёра доступно только в парных образах. Генерация не запущена, ресурс не списан." }, 400);
-      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные: 12 кредитов. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource === "free_rolling" && inputCount === 2) return json({ ok: false, error_code: "pair_not_free", message: "Пара из двух фото не входит в бесплатные: 12 ⭐. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       const preset = recipePrompt(body.recipeId, inputCount);
       if (preset) prompt = preset;
@@ -307,7 +307,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
-      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (обычное фото — 10, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} ⭐`, description: `${pkg.credits} ⭐ (обычное фото — 10, пара из двух фото — 12)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "⭐", amount: pkg.stars }] };
       let invoiceLink = null;
       if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
         const link = await telegramApi(env, "createInvoiceLink", invoice);

@@ -78,7 +78,7 @@ describe("public generator slice 2", () => {
     // Consent checkbox only for pairs: hidden until a pair look is chosen or partner photo loaded
     expect(html).toContain('id="pairConsentWrap" style="display:none;');
     expect(html).toContain('const pairMode=!!(selectedRecipe&&selectedRecipe.pair);');
-    expect(html).toContain("Пара из двух фото — 12 кредитов, в бесплатные не входит");
+    expect(html).toContain("Пара из двух фото — 12 ⭐, в бесплатные не входит");
     expect(html).not.toContain("лица могут держаться слабее");
     expect(html).toContain("/public/img/cover.jpg?v=4");
     expect(html).not.toContain("платный образ");
@@ -94,7 +94,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain('data-buy="stars_12"');
     expect(html).not.toContain('data-buy="stars_7"');
     expect(html).not.toContain('data-buy="stars_13"');
-    expect(html).toContain("+5 кредитов за друга");
+    expect(html).toContain("+5 ⭐ за друга");
     expect(html).toContain("Просто за Start награды нет");
     expect(html).not.toContain("Pruna");
     expect(html).not.toContain("FLUX");
@@ -172,8 +172,8 @@ describe("public generator slice 2", () => {
     expect(legalHtml("privacy")).toContain("Meta Muse Image 2");
     expect(legalHtml("privacy")).not.toContain("Replicate");
     expect(legalHtml("terms")).toContain("Бесплатно: 2 обычных фото в день");
-    expect(legalHtml("terms")).toContain("10 Stars — 10 кредитов");
-    expect(legalHtml("terms")).toContain("+5 кредитов");
+    expect(legalHtml("terms")).toContain("обычное фото — 10 ⭐");
+    expect(legalHtml("terms")).toContain("+5 ⭐");
     expect(legalHtml("terms")).toContain("10 сообщений помощника");
   });
 
@@ -288,8 +288,8 @@ describe("public generator slice 2", () => {
   it("assistant canned replies: no model, typical questions only", () => {
     expect(cannedAssistantReply("Привет!")).toContain("помощник");
     expect(cannedAssistantReply("как пользоваться?")).toContain("Как пользоваться");
-    expect(cannedAssistantReply("сколько стоит max?")).toContain("10 кредитов");
-    expect(cannedAssistantReply("сколько стоит max?")).toContain("12 кредитов");
+    expect(cannedAssistantReply("сколько стоит max?")).toContain("10 ⭐");
+    expect(cannedAssistantReply("сколько стоит max?")).toContain("12 ⭐");
     expect(cannedAssistantReply("какие лимиты бесплатно?")).toContain("2 обычных фото");
     expect(cannedAssistantReply("какие лимиты бесплатно?")).toContain("10 сообщений помощника");
     expect(cannedAssistantReply("придумай образ пирата на закате")).toBeNull();

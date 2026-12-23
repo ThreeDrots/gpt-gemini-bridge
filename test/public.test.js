@@ -402,7 +402,7 @@ describe("public generator slice 1", () => {
       expect(allowed.error).toBeUndefined();
       expect(pub.getBalances(sql, u.id, T0 + 3000).free_generations.available).toBe(1);
       const boss = pub.ensureUser(sql, 2105, T0);
-      expect(pub.createGeneration(sql, { ownerId: boss.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "age-boss", requestHash: "h", isBoss: true, now: T0 }).error).toBe("age_confirmation_required");
+      expect(pub.createGeneration(sql, { ownerId: boss.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "age-boss", requestHash: "h", isBoss: true, now: T0 }).error).toBeUndefined();
     });
   });
 
