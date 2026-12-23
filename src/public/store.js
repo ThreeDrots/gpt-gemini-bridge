@@ -84,6 +84,10 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
     return { ok: true, job: existing, cached: true };
   }
+  // Single-model switch: reject new free/quality jobs before any
+  // reserve. Existing cached jobs above still return for idempotency,
+  // and already-created legacy jobs can finish through their provider.
+  if (resource === "free_rolling" || paidLevel === "quality") return { error: "model_removed", status: 400 };
   const paid = resource === "paid" ? resolvePaidLevel(paidLevel) : null;
   if (resource === "paid" && !paid) return { error: "paid_level_invalid", status: 400 };
   // Boss flag (server-side allowlist): unlimited, no reserve rows.
@@ -106,8 +110,8 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
   } else if (resource === "paid") {
-    // Price is server-side by level (quality 7 / max 13 star-credits).
-    // A referral HD credit still covers one clean photo in full.
+    // Muse Image 2 is 13 star-credits. A referral ticket still
+    // covers one Muse generation (or an old signed-frame unlock).
     if (balance(sql, ownerId, "photo_credits").available < paid.credits) {
       if (balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409, credits_required: paid.credits };
       resource = "paid_referral";

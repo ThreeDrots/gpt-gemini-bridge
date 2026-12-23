@@ -15,6 +15,16 @@ async function inTx(fn) {
     instance.ctx.storage.transactionSync(() => fn(instance.ctx.storage.sql)));
 }
 const T0 = Date.UTC(2026, 11, 19, 12, 0, 0);
+function grantCredits(sql, ownerId, amount, now = T0) {
+  sql.exec(`INSERT INTO pub_balances (owner_user_id, resource_kind, available, reserved, updated_at) VALUES (?, 'photo_credits', ?, 0, ?)
+    ON CONFLICT(owner_user_id, resource_kind) DO UPDATE SET available=available+excluded.available, updated_at=excluded.updated_at`, ownerId, amount, now);
+}
+function seedLegacyFreeJob(sql, ownerId, key, now = T0) {
+  const id = "job_legacy_" + key;
+  sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, idempotency_key, request_hash, created_at, input_kind, input_count)
+    VALUES (?, ?, 'free_signed', 'free_rolling', 'queued', 'legacy', ?, 'h', ?, 'none', 0)`, id, ownerId, key, now);
+  return { job: { id } };
+}
 
 describe("public generator slice 1", () => {
   it("initData: valid signature passes, tampered and expired fail", async () => {
@@ -26,36 +36,37 @@ describe("public generator slice 1", () => {
     expect((await verifyInitData(signed, "othertoken", { now: T0 })).ok).toBe(false);
   });
 
-  it("free generation: reserve/consume rolling 24h, double submit idempotent", async () => {
+  it("single model: Muse reserve/consume, free and quality rejected before charge", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 1001, T0);
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
-      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h1", now: T0 });
+      grantCredits(sql, u.id, 26);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "removed-free", requestHash: "h", now: T0 }).error).toBe("model_removed");
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "paid", paidLevel: "quality", idempotencyKey: "removed-quality", requestHash: "h", now: T0 }).error).toBe("model_removed");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(26);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "paid", paidLevel: "max", idempotencyKey: "k1", requestHash: "h1", now: T0 });
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "paid", paidLevel: "max", idempotencyKey: "k1", requestHash: "h1", now: T0 });
       expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
-      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "dog", resource: "free_rolling", idempotencyKey: "k1", requestHash: "h2", now: T0 }).error).toBe("idempotency_conflict");
-      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/1.jpg", model: "prunaai/p-image-2:quality", now: T0 });
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "dog", resource: "paid", paidLevel: "max", idempotencyKey: "k1", requestHash: "h2", now: T0 }).error).toBe("idempotency_conflict");
+      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/1.jpg", model: "muse-image-2.0", now: T0 });
       expect(done.job.status).toBe("ready");
-      expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("signed_preview");
-      const b = pub.getBalances(sql, u.id, T0);
-      expect(b.free_generations.available).toBe(2);
-      expect(b.free_generations.limit).toBe(3);
-      expect(b.free_generations.next_return_at).toBe(T0 + 24 * 3600 * 1000);
-      expect(pub.getBalances(sql, u.id, T0 + 24 * 3600 * 1000).free_generations.available).toBe(3);
+      expect(done.assets).toHaveLength(1); expect(done.assets[0].kind).toBe("paid_clean");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
     });
   });
 
   it("definite failure refunds, unknown holds reserve", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 1002, T0);
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "f1", requestHash: "h", now: T0 });
+      grantCredits(sql, u.id, 26);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "f1", requestHash: "h", now: T0 });
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const failed = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "definite_failure", errorCode: "PROVIDER_FAILED", now: T0 });
       expect(failed.refunded).toBe(true);
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(3);
-      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "y", resource: "free_rolling", idempotencyKey: "f2", requestHash: "h", now: T0 });
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(26);
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "y", resource: "paid", paidLevel: "max", idempotencyKey: "f2", requestHash: "h", now: T0 });
       pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "test-token", now: T0 }); const unknown = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "test-token", outcome: "unknown", errorCode: "PROVIDER_TIMEOUT_UNKNOWN", now: T0 });
       expect(unknown.refunded).toBe(false);
       expect(unknown.job.reconciliation_deadline).toBeGreaterThan(T0);
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
     });
   });
 
@@ -63,7 +74,7 @@ describe("public generator slice 1", () => {
     await inTx((sql) => {
       const owner = pub.ensureUser(sql, 1003, T0);
       const stranger = pub.ensureUser(sql, 1004, T0);
-      const a = pub.createGeneration(sql, { ownerId: owner.id, prompt: "x", resource: "free_rolling", idempotencyKey: "o1", requestHash: "h", now: T0 });
+      const a = seedLegacyFreeJob(sql, owner.id, "o1");
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/2.jpg", now: T0 });
       expect(pub.getAssetForOwner(sql, stranger.id, done.assets[0].id).error).toBe("forbidden_owner");
       const clean = sql.exec(`SELECT id FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, a.job.id).one();
@@ -99,7 +110,7 @@ describe("public generator slice 1", () => {
       expect(pub.creditReferral(sql, { invitedTelegramId: 1007, referralCode: inviter.referral_code, now: T0 + 25 * 3600 * 1000 }).credited).toBe(false);
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(1);
 
-      const a = pub.createGeneration(sql, { ownerId: inviter.id, prompt: "x", resource: "free_rolling", idempotencyKey: "hd1", requestHash: "h", now: T0 });
+      const a = seedLegacyFreeJob(sql, inviter.id, "hd1");
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/3.jpg", now: T0 });
       const unlock = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u1", now: T0 });
       expect(unlock.asset.kind).toBe("hd_unlocked");
@@ -109,8 +120,10 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("paid levels: quality Pruna, max Muse Image 2, moderated never switches, invalid rejected", async () => {
-    expect(Object.keys(PAID_LEVELS)).toEqual(["quality", "max"]);
+  it("paid model: only Muse Image 2 for new jobs, legacy quality can finish, invalid rejected", async () => {
+    expect(Object.keys(PAID_LEVELS)).toEqual(["max"]);
+    expect(resolvePaidLevel("quality")).toBeNull();
+    expect(resolvePaidLevel()).toBe(PAID_LEVELS.max);
     expect(resolvePaidLevel("seedream")).toBeNull();
     const bodies = [];
     const fetchImpl = async (url, opts) => { bodies.push({ url, body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ id: "p1", status: "failed", error: "content moderation blocked" }) }; };
@@ -144,8 +157,8 @@ describe("public generator slice 1", () => {
     expect(timeout.outcome).toBe("unknown"); expect(timeout.attempts).toBe(1);
   });
 
-  it("star credits: quality 7, max 13, exact refund, no double reserve", async () => {
-    expect(PAID_LEVELS.quality.credits).toBe(7);
+  it("star credits: Muse 13, quality rejected, exact refund, no double reserve", async () => {
+    expect(PAID_LEVELS.quality).toBeUndefined();
     expect(PAID_LEVELS.max.credits).toBe(13);
     expect(PACKAGES.stars_7).toMatchObject({ stars: 7, credits: 7 });
     expect(PACKAGES.stars_13).toMatchObject({ stars: 13, credits: 13 });
@@ -157,18 +170,17 @@ describe("public generator slice 1", () => {
       pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 13, telegramPaymentChargeId: "charge_pruna", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "seedream", idempotencyKey: "badlevel", requestHash: "h", now: T0 }).error).toBe("paid_level_invalid");
-      const q = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
-      expect(q.job.paid_level).toBe("quality");
-      expect(q.job.credit_amount).toBe(7);
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
-      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "qlevel", requestHash: "h", now: T0 }).error).toBe("model_removed");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
+      const q = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
+      expect(q.job.paid_level).toBe("max");
+      expect(q.job.credit_amount).toBe(13);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "qlevel", requestHash: "h", now: T0 });
       expect(dup.cached).toBe(true);
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
-      // 6 credits cannot buy max (13) and nothing is taken.
-      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "mshort", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(6);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
       pub.claimGeneration(sql, { jobId: q.job.id, claimToken: "ctq", now: T0 });
-      const done = pub.finishGeneration(sql, { jobId: q.job.id, claimToken: "ctq", outcome: "moderated", errorCode: "MODERATION_REJECTED", model: "prunaai/p-image-2:quality", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: q.job.id, claimToken: "ctq", outcome: "moderated", errorCode: "MODERATION_REJECTED", model: "muse-image-2.0", now: T0 });
       expect(done.refunded).toBe(true);
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(13);
       const m = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "mlevel", requestHash: "h", now: T0 });
@@ -181,21 +193,21 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("star credits: 7 package buys quality, unlock costs 7, referral covers unlock", async () => {
+  it("star credits: 7 package stays balance, old frame unlock costs 7", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2007, T0);
       const { order } = pub.createOrder(sql, { ownerId: u.id, packageCode: "stars_7", now: T0 });
       pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: order.invoice_payload, currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_7", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "max7", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free", requestHash: "h", now: T0 });
+      const a = seedLegacyFreeJob(sql, u.id, "u7free");
       pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "ct7", now: T0 });
       const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "ct7", outcome: "success", outputUrl: "https://img/7.jpg", now: T0 });
       const unlock = pub.hdUnlock(sql, { ownerId: u.id, assetId: done.assets[0].id, idempotencyKey: "u7unlock", now: T0 });
       expect(unlock.asset.kind).toBe("hd_unlocked");
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
       // Second frame: no credits, no referral -> rejected, nothing taken.
-      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "u7free2", requestHash: "h", now: T0 });
+      const b = seedLegacyFreeJob(sql, u.id, "u7free2");
       pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", now: T0 });
       const done2 = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", outcome: "success", outputUrl: "https://img/8.jpg", now: T0 });
       expect(pub.hdUnlock(sql, { ownerId: u.id, assetId: done2.assets[0].id, idempotencyKey: "u7unlock2", now: T0 }).error).toBe("insufficient_resource");
@@ -220,23 +232,23 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("boss flag: unlimited free and paid, no reserve consumed", async () => {
+  it("boss flag: Muse unlimited, removed tiers rejected, no reserve consumed", async () => {
     expect(isBoss({ BOSS_TELEGRAM_IDS: "111, 222" }, 222)).toBe(true);
     expect(isBoss({ BOSS_TELEGRAM_IDS: "111" }, 222)).toBe(false);
     expect(isBoss({}, 111)).toBe(false);
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2001, T0);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "bossfree", requestHash: "h", isBoss: true, now: T0 }).error).toBe("model_removed");
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "quality", idempotencyKey: "bossquality", requestHash: "h", isBoss: true, now: T0 }).error).toBe("model_removed");
       for (let i = 0; i < 5; i++) {
-        const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "boss" + i, requestHash: "h", isBoss: true, now: T0 });
-        expect(a.error).toBeUndefined(); expect(a.job.kind).toBe("free_signed"); expect(a.job.resource_kind).toBe("boss");
+        const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "boss" + i, requestHash: "h", isBoss: true, now: T0 });
+        expect(a.error).toBeUndefined(); expect(a.job.kind).toBe("paid_clean"); expect(a.job.resource_kind).toBe("boss");
       }
-      const paid = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "bosspaid", requestHash: "h", isBoss: true, now: T0 });
-      expect(paid.error).toBeUndefined(); expect(paid.job.kind).toBe("paid_clean");
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(3);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
     });
   });
 
-  it("free presets: server prompt only, unknown recipe rejected", async () => {
+  it("look presets: server prompt only, unknown recipe rejected", async () => {
     expect(freeRecipePrompt("fireplace")).toContain("fireplace");
     expect(freeRecipePrompt("undress")).toBeNull();
     expect(freeRecipePrompt(null)).toBeNull();
@@ -252,7 +264,7 @@ describe("public generator slice 1", () => {
     expect(twoPhotoPrompt("viking duo", "viking")).toContain("A man remains a man");
   });
 
-  it("free presets: identity locked server-side, outfits gender-neutral", async () => {
+  it("look presets: identity locked server-side, outfits gender-neutral", async () => {
     const ids = Object.keys(FREE_RECIPES);
     expect(ids).toHaveLength(20);
     for (const id of ids) {
@@ -263,7 +275,7 @@ describe("public generator slice 1", () => {
     }
   });
 
-  it("boss paid daily cap, free unlimited", async () => {
+  it("boss Muse daily cap, removed tiers rejected", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2002, T0);
       for (let i = 0; i < 2; i++) {
@@ -273,30 +285,28 @@ describe("public generator slice 1", () => {
       const third = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", idempotencyKey: "cap2", requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
       expect(third.error).toBe("boss_paid_daily_limit");
       const free = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "capfree", requestHash: "h", isBoss: true, bossPaidDailyLimit: 2, now: T0 });
-      expect(free.error).toBeUndefined();
+      expect(free.error).toBe("model_removed");
     });
   });
 
-  it("free pool exhausted: honest error, failure releases reserve", async () => {
+  it("legacy free pool reserve releases on failure; new free job rejected", async () => {
     const day = T0 + 5 * 24 * 3600 * 1000;
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2003, day);
+      expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "pool-new", requestHash: "h", now: day }).error).toBe("model_removed");
       const dayStr = new Date(day).toISOString().slice(0, 10);
-      sql.exec(`INSERT INTO pub_free_pool (day, neurons_reserved) VALUES (?,9980) ON CONFLICT(day) DO UPDATE SET neurons_reserved=9980`, dayStr);
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "pool1", requestHash: "h", now: day });
-      expect(a.error).toBe("free_pool_exhausted");
-      sql.exec(`UPDATE pub_free_pool SET neurons_reserved=9969 WHERE day=?`, dayStr);
-      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "free_rolling", idempotencyKey: "pool2", requestHash: "h", now: day });
-      expect(b.error).toBeUndefined();
+      sql.exec(`INSERT INTO pub_free_pool (day, neurons_reserved) VALUES (?,1000) ON CONFLICT(day) DO UPDATE SET neurons_reserved=1000`, dayStr);
+      const b = seedLegacyFreeJob(sql, u.id, "pool2", day);
+      sql.exec(`INSERT INTO pub_free_pool_reservations (job_id, day, neurons, status, created_at) VALUES (?, ?, 31, 'reserved', ?)`, b.job.id, dayStr, day);
       const claim = pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "ct1", now: day });
       expect(claim.claimed).toBe(true);
       pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "ct1", outcome: "definite_failure", errorCode: "FLUX_FAILED", botUsername: "PhotoDrotsBot", now: day });
       const row = sql.exec(`SELECT neurons_reserved FROM pub_free_pool WHERE day=?`, dayStr).toArray()[0];
-      expect(row.neurons_reserved).toBe(9969);
+      expect(row.neurons_reserved).toBe(969);
     });
   });
 
-  it("flux free: success bytes, failure is definite (refund, no paid switch)", async () => {
+  it("legacy flux job: success bytes, failure is definite", async () => {
     const ok = await runFluxFree({ env: { AI: { run: async () => ({ image: btoa("jpegbytes") }) } }, prompt: "cat" });
     expect(ok.outcome).toBe("success"); expect(ok.outputBytes.length).toBe(9);
     const fail = await runFluxFree({ env: { AI: { run: async () => { throw new Error("quota exceeded"); } } }, prompt: "cat" });
@@ -308,8 +318,9 @@ describe("public generator slice 1", () => {
   it("journal: input flag/bytes/hash, recipe and actual prompt with identity", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2004, T0);
+      grantCredits(sql, u.id, 26);
       const prompt = freeRecipePrompt("street_fashion");
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "street_fashion", resource: "free_rolling", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt, recipeId: "street_fashion", resource: "paid", paidLevel: "max", idempotencyKey: "j1", requestHash: "h", hasInput: true, inputBytes: 123456, inputHash: "abc123", now: T0 });
       expect(a.error).toBeUndefined();
       expect(a.job.input_kind).toBe("photo");
       expect(a.job.input_bytes).toBe(123456);
@@ -317,14 +328,14 @@ describe("public generator slice 1", () => {
       expect(a.job.recipe_id).toBe("street_fashion");
       expect(a.job.prompt_snapshot).toBe(prompt);
       expect(a.job.prompt_snapshot.startsWith(IDENTITY_PROMPT)).toBe(true);
-      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "free_rolling", idempotencyKey: "j2", requestHash: "h", now: T0 });
+      const b = pub.createGeneration(sql, { ownerId: u.id, prompt: "cat", resource: "paid", paidLevel: "max", idempotencyKey: "j2", requestHash: "h", now: T0 });
       expect(b.job.input_kind).toBe("none");
       expect(b.job.input_bytes).toBeNull();
       expect(b.job.input_hash).toBeNull();
     });
   });
 
-  it("two photos: free collage is one 500x500 input, journal records second", async () => {
+  it("two photos: legacy collage still works, Muse journal records second", async () => {
     const man = "data:image/jpeg;base64," + SHOWCASE_IMAGES["suit-kap"];
     const woman = "data:image/jpeg;base64," + SHOWCASE_IMAGES["cover"];
     const collage = collageTwoInputs(man, woman);
@@ -336,15 +347,16 @@ describe("public generator slice 1", () => {
     expect(ok.outcome).toBe("success");
     expect(aiPrompt).toContain("A man remains a man and a woman remains a woman");
     await inTx((sql) => {
-      const u = pub.ensureUser(sql, 2008, T0);
-      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "free_rolling", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", now: T0 });
+      const u = pub.ensureUser(sql, 2009, T0);
+      grantCredits(sql, u.id, 13);
+      const a = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
       expect(a.error).toBeUndefined();
       expect(a.job.input_count).toBe(2);
       expect(a.job.second_input_bytes).toBe(222);
       expect(a.job.second_input_hash).toBe("womanhash");
-      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "free_rolling", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", now: T0 });
+      const dup = pub.createGeneration(sql, { ownerId: u.id, prompt: pairPromptText(), recipeId: "couple", resource: "paid", paidLevel: "max", idempotencyKey: "pair1", requestHash: "h", hasInput: true, inputBytes: 111, inputHash: "manhash", secondInputBytes: 222, secondInputHash: "womanhash", pairConsentConfirmed: true, now: T0 });
       expect(dup.cached).toBe(true); expect(dup.job.id).toBe(a.job.id);
-      expect(pub.getBalances(sql, u.id, T0).free_generations.available).toBe(2);
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
     });
     function pairPromptText() { return freeRecipePrompt("couple", 2); }
   });

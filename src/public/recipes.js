@@ -1,4 +1,4 @@
-// Server-side free-tier presets. Free FLUX accepts only these recipeIds;
+// Server-side look presets for Muse Image 2;
 // client prompt is ignored. No undressing/sexualised presets by design.
 // Presets are gender-neutral: outfit/scene only, identity comes from the
 // input photo. IDENTITY_PROMPT is prepended server-side on every free
@@ -30,8 +30,7 @@ export const FREE_RECIPES = {
   teacher_full: "Full-length elegant teacher with glasses, silk blouse and tailored trousers, standing by a bookshelf, photorealistic",
 };
 
-// All cards are available on the free path (Cap, 2026-12-21): paid
-// levels buy quality and size, not access to a look.
+// All cards use the same Muse Image 2 generation path.
 
 // Two input photos, one generation (Cap, 2026-12-21): both people stay
 // themselves. Gender is explicit per Kap: a man remains a man, a woman
@@ -41,9 +40,8 @@ export const TWO_PHOTO_IDENTITY_PROMPT =
 export const COUPLE_TWO_PHOTO_SCENE =
   "the two of them together as a romantic couple by a large window at midnight, fireworks outside, warm indoor light, festive elegant evening outfits, photorealistic";
 
-// Max-only pair look (Selena soft version, Cap 2026-12-21): lingerie
-// scene is max-only; free FLUX and quality
-// reject this recipe server-side. Prompt mirrors the passed max test,
+// Romantic pair look (Selena soft version, Cap 2026-12-21).
+// Prompt mirrors the passed max test,
 // with the input person kept unchanged and genders locked.
 export const MAX_ONLY_RECIPES = {
   romantic_evening:
@@ -61,12 +59,16 @@ export function maxRecipePrompt(recipeId, inputCount = 1) {
   return scene;
 }
 
-export function freeRecipePrompt(recipeId, inputCount = 1) {
+export function recipePrompt(recipeId, inputCount = 1) {
+  if (isMaxOnlyRecipe(recipeId)) return maxRecipePrompt(recipeId, inputCount);
   const preset = FREE_RECIPES[recipeId];
   if (!preset) return null;
   if (inputCount >= 2) return TWO_PHOTO_IDENTITY_PROMPT + (recipeId === "couple" ? COUPLE_TWO_PHOTO_SCENE : preset);
-  return IDENTITY_PROMPT + preset;
+  if (inputCount === 1) return IDENTITY_PROMPT + preset;
+  return preset;
 }
+// Legacy name retained for old tests/jobs; new generations are Muse-only.
+export const freeRecipePrompt = recipePrompt;
 
 // Paid path with two photos: same identity lock, server-side, so the
 // client prompt cannot drop it. The couple card swaps its invented

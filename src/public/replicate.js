@@ -47,14 +47,15 @@ export async function runReplicateModel({ env = {}, model, mode, prompt, imageUr
 }
 
 export async function generatePaid({ level, ...args }) {
+  // New jobs are Muse-only (routes/store reject quality before reserve).
+  // This legacy branch only finishes quality jobs created before the
+  // single-model switch, so their reserve/history are not broken.
+  if (level === "quality") {
+    const result = await runReplicateModel({ ...args, model: "prunaai/p-image-2", mode: "quality" });
+    return { ...result, model: "prunaai/p-image-2:quality", attempts: 1 };
+  }
   const paid = resolvePaidLevel(level);
   if (!paid) return { outcome: "definite_failure", errorCode: "PAID_LEVEL_INVALID", model: null, attempts: 0 };
-  // Exactly one provider per level, never a silent fallback:
-  // quality -> Replicate Pruna, max -> Meta Muse Image 2.
-  if (paid.provider === "meta") {
-    const result = await runMetaImage(args);
-    return { ...result, model: paid.model, attempts: 1 };
-  }
-  const result = await runReplicateModel({ ...args, model: paid.model, mode: paid.mode });
-  return { ...result, model: `${paid.model}:${paid.mode}`, attempts: 1 };
+  const result = await runMetaImage(args);
+  return { ...result, model: paid.model, attempts: 1 };
 }

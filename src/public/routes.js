@@ -6,7 +6,7 @@ import { verifyInitData } from "./init-data.js";
 import { generatePaid } from "./replicate.js";
 import { runFluxFree, isBoss } from "./flux.js";
 import { PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, resolvePaidLevel } from "./tariffs.js";
-import { freeRecipePrompt, IDENTITY_PROMPT, TWO_PHOTO_IDENTITY_PROMPT, twoPhotoPrompt, isMaxOnlyRecipe, maxRecipePrompt } from "./recipes.js";
+import { recipePrompt, twoPhotoPrompt } from "./recipes.js";
 import { validateUpload } from "./upload.js";
 import { storeGenerationOutput, deleteStoredObjects } from "./storage.js";
 import { assistantAvailable, askAssistant, cannedAssistantReply } from "./assistant.js";
@@ -81,7 +81,7 @@ export async function handlePublicWebhook(request, env) {
       }
       if (await claimStillMine(env, update, dedup)) await telegramApi(env, "sendMessage", {
         chat_id: msg.chat.id,
-        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: загрузи фото или опиши образ — получи фото. 3 бесплатные генерации каждые 24 часа.",
+        text: closed ? BOT_CLOSED_MESSAGE : "Фото генератор &Dr: загрузи фото или опиши образ — Muse Image 2 создаст чистое фото 1216×1632 за 13 кредитов.",
       });
     }
   }
@@ -113,7 +113,8 @@ export async function processGenerationJob(env, jobId, { prompt, imageDataUrl = 
   const claim = await publicCall(env, "claimGeneration", { jobId, claimToken });
   if (!claim.claimed) return claim;
   const job = claim.job;
-  // Free tier runs on Cloudflare FLUX; paid is Pruna quality or Muse Image 2.
+  // New jobs are Muse Image 2. Legacy free/quality jobs already in
+  // the journal still finish through FLUX/Pruna so history is intact.
   // Any unexpected throw (photon/AI/storage) must land in the journal as
   // a coded definite failure, never leave the job hanging in "running".
   let result, stored = {};
@@ -176,9 +177,10 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const limited = await rateGate(env, ownerId, "generations", 10); if (limited) return limited;
       const idempotencyKey = request.headers.get("Idempotency-Key") || body.idempotencyKey;
       const boss = isBoss(env, session.verified.telegramUserId);
-      // Free FLUX: server presets only, client prompt ignored. Boss may
-      // use a custom prompt, but a chosen card still uses the server
-      // preset, and identity is prepended server-side either way.
+      // Single-model switch: reject removed tiers before upload checks,
+      // reserve or charge. Only paid/max (Muse Image 2) creates jobs.
+      if (body.resource === "free_rolling" || body.paidLevel === "quality") return json({ ok: false, error_code: "model_removed", message: "Теперь все фото создаёт Muse Image 2 1216×1632 за 13 кредитов. Генерация не запущена, ресурс не списан." }, 400);
+      if (body.resource !== "paid") return json({ ok: false, error_code: "resource_choice_required", message: "Выбери Muse Image 2. Генерация не запущена, ресурс не списан." }, 400);
       // Two photos, one generation: validate both inputs the same way
       // before reserving anything. A lone second photo is used as the
       // single input; two photos keep both identities (gender lock in
@@ -195,32 +197,18 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const inputCount = uploads.length;
       const upload = uploads[0] || firstUpload;
       const second = inputCount === 2 ? uploads[1] : null;
-      const paidLevel = body.resource === "paid" ? resolvePaidLevel(body.paidLevel) : null;
-      if (body.resource === "paid" && !paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Выбери платный уровень: Pruna quality или Muse Image 2." }, 400);
-      // Max-only looks (romantic evening): free and quality reject
-      // before any reserve, boss included.
-      if (isMaxOnlyRecipe(body.recipeId) && paidLevel?.level !== "max") return json({ ok: false, error_code: "recipe_max_only", message: "Этот образ — только Muse Image 2 1216×1632 за 13 кредитов. Выбери высокий уровень. Генерация не запущена, ресурс не списан." }, 400);
+      const paidLevel = resolvePaidLevel(body.paidLevel);
+      if (!paidLevel) return json({ ok: false, error_code: "paid_level_invalid", message: "Теперь доступно только фото Muse Image 2 1216×1632 за 13 кредитов. Генерация не запущена, ресурс не списан." }, 400);
       let prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-      if (body.resource === "free_rolling") {
-        const preset = freeRecipePrompt(body.recipeId, inputCount);
-        if (preset) prompt = preset;
-        else if (!boss) return json({ ok: false, error_code: "free_recipe_required", message: "Бесплатное фото — только по готовым карточкам образов. Выбери карточку или платный вариант со своим описанием." }, 400);
-        else if (prompt && inputCount === 2 && !prompt.startsWith(TWO_PHOTO_IDENTITY_PROMPT)) prompt = TWO_PHOTO_IDENTITY_PROMPT + prompt;
-        else if (prompt && inputCount === 1 && !prompt.startsWith(IDENTITY_PROMPT)) prompt = IDENTITY_PROMPT + prompt;
-      } else if (body.resource === "paid" && isMaxOnlyRecipe(body.recipeId)) {
-        prompt = maxRecipePrompt(body.recipeId, inputCount);
-      } else if (body.resource === "paid" && inputCount === 2) {
-        prompt = twoPhotoPrompt(prompt, body.recipeId || null);
-      }
+      const preset = recipePrompt(body.recipeId, inputCount);
+      if (preset) prompt = preset;
+      else if (inputCount === 2) prompt = twoPhotoPrompt(prompt, body.recipeId || null);
       if (!idempotencyKey || !prompt) return json({ ok: false, error_code: "validation_error" }, 400);
-      // Two photos in one generation: Muse Image 2 max only.
-      // Free FLUX and quality reject the second photo before any reserve,
-      // boss included; one photo works on every level as before.
+      // Two photos in one Muse Image 2 generation.
       // Pair consent (Selena/Cap, 2026-12-21): two photos need the
       // explicit adult+permission confirmation, checked server-side
       // before any reserve. One photo needs no checkbox.
       if (inputCount === 2 && body.pairConsent !== true) return json({ ok: false, error_code: "pair_consent_required", message: "Поставь галочку подтверждения: оба человека совершеннолетние, и у тебя есть разрешение использовать оба фото. Генерация не запущена, ресурс не списан." }, 400);
-      if (inputCount === 2 && paidLevel?.level !== "max") return json({ ok: false, error_code: "two_photos_max_only", message: "Пара из двух фото — только Muse Image 2 1216×1632 за 13 кредитов. Выбери высокий уровень или убери второе фото. Генерация не запущена, ресурс не списан." }, 400);
       const imageHash = upload.dataUrl ? await sha256(upload.dataUrl) : null;
       const secondImageHash = second ? await sha256(second.dataUrl) : null;
       const requestHash = await sha256(JSON.stringify({ prompt, recipeId: body.recipeId || null, resource: body.resource, paidLevel: paidLevel?.level || null, imageHash, secondImageHash, inputCount, pairConsent: inputCount === 2 }));
@@ -301,7 +289,7 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       const pkg = PACKAGES[body.packageCode];
       if (!pkg) return json({ ok: false, error_code: "validation_error" }, 400);
       const { order } = await publicCall(env, "createOrder", { ownerId, packageCode: pkg.code });
-      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (quality — 7, max — 13)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
+      const invoice = { title: `Фото генератор &Dr — ${pkg.stars} Stars`, description: `${pkg.credits} кредитов (Muse Image 2 — 13)${pkg.assistantMessages ? ` + ${pkg.assistantMessages} сообщений помощника` : ""}`, payload: order.invoice_payload, currency: "XTR", prices: [{ label: "Stars", amount: pkg.stars }] };
       let invoiceLink = null;
       if (env.PUBLIC_TELEGRAM_BOT_TOKEN) {
         const link = await telegramApi(env, "createInvoiceLink", invoice);

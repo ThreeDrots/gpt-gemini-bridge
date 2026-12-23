@@ -1,5 +1,5 @@
 // Tariffs: paid balance is star-credits (1 credit = 1 Star of package
-// value). Pruna quality costs 7 credits, Muse Image 2 max 13 credits.
+// value). New generations use only Muse Image 2 for 13 credits.
 export const FREE_GENERATIONS_LIMIT = 3;
 export const FREE_ASSISTANT_LIMIT = 10;
 export const ROLLING_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -25,10 +25,9 @@ export const MODELS = {
 // Paid levels are priced server-side in star-credits; the client only
 // picks the level and cannot substitute a price.
 export const PAID_LEVELS = {
-  quality: { level: "quality", provider: "replicate", model: "prunaai/p-image-2", mode: "quality", credits: 7, costUsd: 0.007, width: 1216, height: 1632, seconds: "3–4" },
   max: { level: "max", provider: "meta", model: "muse-image-2.0", credits: 13, costUsd: 0.01, width: 1216, height: 1632 },
 };
 export function resolvePaidLevel(level) {
-  if (level === undefined || level === null || level === "") return PAID_LEVELS.quality;
+  if (level === undefined || level === null || level === "") return PAID_LEVELS.max;
   return PAID_LEVELS[level] || null;
 }
