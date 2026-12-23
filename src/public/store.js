@@ -1,7 +1,7 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, FREE_POOL_NEURONS_PER_DAY, FREE_GENERATION_NEURONS, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, resolvePaidLevel } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
 import { signatureOverlayPlan } from "./signature.js";
 
 const uid = (p) => `${p}_${crypto.randomUUID()}`;
@@ -42,29 +42,18 @@ function grant(sql, ownerId, kind, amount, relatedType, relatedId, idemKey, now)
 }
 
 export function getBalances(sql, ownerId, now = Date.now()) {
-  const lastRef = one(sql, `SELECT MAX(credited_at) AS t FROM pub_referrals WHERE inviter_user_id=? AND status='credited'`, ownerId)?.t ?? null;
-  const refNext = lastRef && lastRef + ROLLING_WINDOW_MS > now ? lastRef + ROLLING_WINDOW_MS : null;
   return {
     free_generations: rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now),
     free_assistant_messages: rollingState(sql, ownerId, "free_assistant_message", FREE_ASSISTANT_LIMIT, now),
     photo_credits: balance(sql, ownerId, "photo_credits").available,
     referral_hd_credits: balance(sql, ownerId, "referral_hd_credits").available,
     assistant_messages: balance(sql, ownerId, "assistant_messages").available,
-    referral_reward: { available: refNext === null, next_return_at: refNext },
+    referral_reward: { available: true, next_return_at: null },
     server_time: now,
   };
 }
 
 const utcDay = (now) => new Date(now).toISOString().slice(0, 10);
-function reserveFreePool(sql, jobId, now) {
-  const day = utcDay(now);
-  sql.exec(`INSERT INTO pub_free_pool (day, neurons_reserved) VALUES (?,0) ON CONFLICT(day) DO NOTHING`, day);
-  const row = one(sql, `SELECT neurons_reserved FROM pub_free_pool WHERE day=?`, day);
-  if (row.neurons_reserved + FREE_GENERATION_NEURONS > FREE_POOL_NEURONS_PER_DAY) return false;
-  sql.exec(`UPDATE pub_free_pool SET neurons_reserved=neurons_reserved+? WHERE day=?`, FREE_GENERATION_NEURONS, day);
-  sql.exec(`INSERT INTO pub_free_pool_reservations (job_id, day, neurons, status, created_at) VALUES (?,?,?,'reserved',?)`, jobId, day, FREE_GENERATION_NEURONS, now);
-  return true;
-}
 function releaseFreePool(sql, jobId) {
   const r = one(sql, `SELECT * FROM pub_free_pool_reservations WHERE job_id=? AND status='reserved'`, jobId);
   if (!r) return;
@@ -84,12 +73,15 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
     if (existing.request_hash !== requestHash) return { error: "idempotency_conflict", status: 409 };
     return { ok: true, job: existing, cached: true };
   }
-  // Single-model switch: reject new free/quality jobs before any
-  // reserve. Existing cached jobs above still return for idempotency,
-  // and already-created legacy jobs can finish through their provider.
-  if (resource === "free_rolling" || paidLevel === "quality") return { error: "model_removed", status: 400 };
-  const paid = resource === "paid" ? resolvePaidLevel(paidLevel) : null;
-  if (resource === "paid" && !paid) return { error: "paid_level_invalid", status: 400 };
+  // Single-model switch: quality is removed. Free rolling is back only
+  // as two ordinary Muse photos per 24h; a pair from two inputs is
+  // never free. Existing cached/legacy jobs above/in the journal are
+  // untouched and can still finish through their original provider.
+  if (paidLevel === "quality") return { error: "model_removed", status: 400 };
+  if (resource === "free_rolling" && inputCount === 2) return { error: "pair_not_free", status: 400, credits_required: generationCredits(2) };
+  const paid = resource === "paid" || resource === "free_rolling" ? resolvePaidLevel(paidLevel) : null;
+  if ((resource === "paid" || resource === "free_rolling") && !paid) return { error: "paid_level_invalid", status: 400 };
+  const creditsRequired = generationCredits(inputCount);
   // Boss flag (server-side allowlist): unlimited, no reserve rows.
   // kind still follows the requested resource; resource_kind='boss'
   // makes release/consume no-ops.
@@ -100,20 +92,23 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
       if (used >= bossPaidDailyLimit) return { error: "boss_paid_daily_limit", status: 429, limit: bossPaidDailyLimit };
     }
     const jobId = uid("job");
-    if (resource === "free_rolling" && !reserveFreePool(sql, jobId, now)) return { error: "free_pool_exhausted", status: 429 };
+    // New free Muse jobs are clean paid_clean jobs with a free_rolling
+    // or boss resource. kind='free_signed' is reserved for legacy FLUX
+    // jobs already in the journal, so routing/history stay intact.
     sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, input_count, second_input_bytes, second_input_hash, pair_consent_confirmed)
       VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null, inputCount === 2 && pairConsentConfirmed ? 1 : null);
+      jobId, ownerId, "paid_clean", "boss", prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null, inputCount === 2 && pairConsentConfirmed ? 1 : null);
     return { ok: true, job: one(sql, `SELECT * FROM pub_generation_jobs WHERE id=?`, jobId) };
   }
   if (resource === "free_rolling") {
     const state = rollingState(sql, ownerId, "free_generation", FREE_GENERATIONS_LIMIT, now);
     if (state.available < 1) return { error: "insufficient_resource", status: 409, next_return_at: state.next_return_at };
   } else if (resource === "paid") {
-    // Muse Image 2 is 13 star-credits. A referral ticket still
-    // covers one Muse generation (or an old signed-frame unlock).
-    if (balance(sql, ownerId, "photo_credits").available < paid.credits) {
-      if (balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409, credits_required: paid.credits };
+    // Server-side price: ordinary photo 10, pair from two photos 12.
+    // An existing referral ticket still covers one Muse generation
+    // (or an old signed-frame unlock), so old tickets are not broken.
+    if (balance(sql, ownerId, "photo_credits").available < creditsRequired) {
+      if (balance(sql, ownerId, "referral_hd_credits").available < 1) return { error: "insufficient_resource", status: 409, credits_required: creditsRequired };
       resource = "paid_referral";
     }
   } else return { error: "resource_choice_required", status: 400, balances: getBalances(sql, ownerId, now) };
@@ -121,15 +116,11 @@ export function createGeneration(sql, { ownerId, prompt, recipeId = null, resour
   const jobId = uid("job");
   // Exact amount reserved from the balance, so refund/consume settle the
   // same sum even if tariffs change while the job is in flight.
-  const creditAmount = resource === "paid" ? paid.credits : resource === "paid_referral" ? 1 : null;
+  const creditAmount = resource === "paid" ? creditsRequired : resource === "paid_referral" ? 1 : null;
   sql.exec(`INSERT INTO pub_generation_jobs (id, owner_user_id, kind, resource_kind, status, prompt_snapshot, recipe_id, idempotency_key, request_hash, created_at, input_kind, input_bytes, input_hash, paid_level, credit_amount, input_count, second_input_bytes, second_input_hash, pair_consent_confirmed)
     VALUES (?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    jobId, ownerId, resource === "free_rolling" ? "free_signed" : "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, creditAmount, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null, inputCount === 2 && pairConsentConfirmed ? 1 : null);
+    jobId, ownerId, "paid_clean", resource, prompt, recipeId, idempotencyKey, requestHash, now, hasInput ? "photo" : "none", hasInput ? inputBytes : null, hasInput ? inputHash : null, paid?.level || null, creditAmount, inputCount, inputCount === 2 ? secondInputBytes : null, inputCount === 2 ? secondInputHash : null, inputCount === 2 && pairConsentConfirmed ? 1 : null);
   if (resource === "free_rolling") {
-    if (!reserveFreePool(sql, jobId, now)) {
-      sql.exec(`DELETE FROM pub_generation_jobs WHERE id=?`, jobId);
-      return { error: "free_pool_exhausted", status: 429 };
-    }
     sql.exec(`INSERT INTO pub_rolling_events (id, owner_user_id, resource_kind, related_type, related_id, status, reserved_at, idempotency_key, created_at)
       VALUES (?,?, 'free_generation','generation_job',?,'reserved',?,?,?)`, uid("evt"), ownerId, jobId, now, `gen:${idempotencyKey}`, now);
   } else {
@@ -292,31 +283,41 @@ export function applySuccessfulPayment(sql, { ownerId, invoicePayload, currency,
   const credits = snap.credits ?? (snap.photoCredits ? snap.photoCredits * LEGACY_PHOTO_CREDIT_VALUE : 0);
   if (credits) grant(sql, ownerId, "photo_credits", credits, "order", order.id, `order:${order.id}:photo`, now);
   if (snap.assistantMessages) grant(sql, ownerId, "assistant_messages", snap.assistantMessages, "order", order.id, `order:${order.id}:assistant`, now);
+  // Referral reward: +5 credits to the inviter only after this invited
+  // user's first successful Stars payment (any package), once per
+  // invited user ever. A legacy credited ticket also counts as already
+  // rewarded, so nobody is paid twice for the same friend.
+  let referralReward = null;
+  const payer = one(sql, `SELECT first_inviter_user_id FROM pub_users WHERE id=?`, ownerId);
+  if (payer?.first_inviter_user_id && payer.first_inviter_user_id !== ownerId) {
+    const already = one(sql, `SELECT id FROM pub_referrals WHERE invited_user_id=? AND status='credited'`, ownerId);
+    const priorPayments = one(sql, `SELECT COUNT(*) AS n FROM pub_payments WHERE owner_user_id=? AND id<>?`, ownerId, paymentId)?.n ?? 0;
+    if (!already && priorPayments === 0) {
+      const refId = uid("ref");
+      sql.exec(`INSERT INTO pub_referrals (id, inviter_user_id, invited_user_id, status, created_at, credited_at) VALUES (?,?,?,'credited',?,?)`, refId, payer.first_inviter_user_id, ownerId, now, now);
+      if (grant(sql, payer.first_inviter_user_id, "photo_credits", REFERRAL_PAID_REWARD_CREDITS, "referral", refId, `referral-paid:${ownerId}`, now)) {
+        referralReward = { inviter_user_id: payer.first_inviter_user_id, credits: REFERRAL_PAID_REWARD_CREDITS };
+      }
+    }
+  }
   sql.exec(`UPDATE pub_payments SET status='applied' WHERE id=?`, paymentId);
   sql.exec(`UPDATE pub_orders SET status='fulfilled' WHERE id=?`, order.id);
-  return { ok: true, payment: one(sql, `SELECT * FROM pub_payments WHERE id=?`, paymentId), balances: getBalances(sql, ownerId, now) };
+  return { ok: true, payment: one(sql, `SELECT * FROM pub_payments WHERE id=?`, paymentId), balances: getBalances(sql, ownerId, now), referral_reward: referralReward };
 }
 
-// Referral: friend Start registers; inviter gets 1 HD credit, max 1/24h,
-// one credited per invited user ever.
+// Referral attribution only: friend Start remembers the first inviter.
+// No reward is granted here; +5 credits are granted in
+// applySuccessfulPayment after the friend's first Stars payment.
 export function creditReferral(sql, { invitedTelegramId, referralCode, now = Date.now() }) {
   const inviter = one(sql, `SELECT * FROM pub_users WHERE referral_code=?`, referralCode);
   if (!inviter) return { error: "referral_rejected", status: 400 };
   const existingInvited = one(sql, `SELECT * FROM pub_users WHERE telegram_user_id=?`, invitedTelegramId);
-  if (existingInvited) return { ok: true, credited: false, reason: "already_existing_user" };
+  if (existingInvited) return { ok: true, credited: false, attributed: false, reason: "already_existing_user" };
   const invited = ensureUser(sql, invitedTelegramId, now);
   if (invited.id === inviter.id) return { error: "referral_rejected", status: 400 };
-  if (invited.first_inviter_user_id) return { ok: true, credited: false, reason: "already_attributed" };
+  if (invited.first_inviter_user_id) return { ok: true, credited: false, attributed: false, reason: "already_attributed" };
   sql.exec(`UPDATE pub_users SET first_inviter_user_id=? WHERE id=? AND first_inviter_user_id IS NULL`, inviter.id, invited.id);
-  const last = one(sql, `SELECT MAX(credited_at) AS t FROM pub_referrals WHERE inviter_user_id=? AND status='credited'`, inviter.id)?.t ?? null;
-  if (last && last + ROLLING_WINDOW_MS > now) {
-    sql.exec(`INSERT INTO pub_referrals (id, inviter_user_id, invited_user_id, status, created_at) VALUES (?,?,?,'rejected',?)`, uid("ref"), inviter.id, invited.id, now);
-    return { ok: true, credited: false, reason: "rolling_24h_limit", next_return_at: last + ROLLING_WINDOW_MS };
-  }
-  const refId = uid("ref");
-  sql.exec(`INSERT INTO pub_referrals (id, inviter_user_id, invited_user_id, status, created_at, credited_at) VALUES (?,?,?,'credited',?,?)`, refId, inviter.id, invited.id, now, now);
-  grant(sql, inviter.id, "referral_hd_credits", 1, "referral", refId, `referral:${refId}`, now);
-  return { ok: true, credited: true, inviter_user_id: inviter.id };
+  return { ok: true, credited: false, attributed: true, inviter_user_id: inviter.id };
 }
 
 // ---- Slice 2 ----

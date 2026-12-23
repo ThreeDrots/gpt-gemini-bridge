@@ -52,7 +52,7 @@ describe("public generator slice 2", () => {
     expect(html.indexOf("pairConsentWrap")).toBeLessThan(html.indexOf('id="resource"'));
     expect(html.indexOf('id="resource"')).toBeLessThan(html.indexOf('id="generate"'));
     expect(html).toContain("secondImageDataUrl");
-    expect(html).toContain("(пара из двух фото — Muse Image 2 1216×1632)");
+    expect(html).toContain("(пара из двух фото — Muse Image 2 1216×1632 · 12 кредитов)");
     expect(html).toContain(".lookSub{display:block;font-size:11px;line-height:1.25;color:#fff");
     expect(html).toContain('.pairCaption{color:#fff');
     // Caption rule: every pair card gets it via the pair flag, ordinary cards do not
@@ -73,14 +73,21 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("class=price");
     expect(html).not.toContain("paidOnly");
     expect(html).not.toContain("только платный");
-    expect(html).not.toContain("2 бесплатные генерации");
+    expect(html).toContain("2 обычных фото в день бесплатно");
     expect(html).not.toContain("3 бесплатные генерации");
+    expect(html).toContain('id="pfFree"');
+    expect(html).toContain("free_generations");
+    expect(html).toContain('data-buy="stars_10"');
+    expect(html).toContain('data-buy="stars_12"');
+    expect(html).not.toContain('data-buy="stars_7"');
+    expect(html).not.toContain('data-buy="stars_13"');
+    expect(html).toContain("+5 кредитов за друга");
+    expect(html).toContain("Просто за Start награды нет");
     expect(html).not.toContain("Pruna");
     expect(html).not.toContain("FLUX");
-    expect(html).not.toContain("free_rolling");
+    expect(html).toContain("free_rolling");
     expect(html).not.toContain("paid_quality");
-    expect(html).not.toContain("pfFree");
-    expect(html).toContain("Muse Image 2 · 1216×1632 · 13 кредитов");
+    expect(html).toContain("Muse Image 2 · 1216×1632 · 2 обычных бесплатно в день · дальше 10 · пара 12");
     expect(RECIPES).toHaveLength(16);
     expect(RECIPES.filter(r => r.section === "main").map(r => r.id)).toEqual(["fireplace","rooftop","bar","viking","pirate","suit","business","fitness","teacher"]);
     for (const r of RECIPES) {
@@ -126,7 +133,9 @@ describe("public generator slice 2", () => {
     expect(html).not.toContain("Не получилось, ресурс не списан");
     expect(legalHtml("privacy")).toContain("Meta Muse Image 2");
     expect(legalHtml("privacy")).not.toContain("Replicate");
-    expect(legalHtml("terms")).not.toContain("3 генерации");
+    expect(legalHtml("terms")).toContain("Бесплатно: 2 обычных фото в день");
+    expect(legalHtml("terms")).toContain("10 Stars — 10 кредитов");
+    expect(legalHtml("terms")).toContain("+5 кредитов");
     expect(legalHtml("terms")).toContain("10 сообщений помощника");
   });
 
@@ -236,7 +245,9 @@ describe("public generator slice 2", () => {
   it("assistant canned replies: no model, typical questions only", () => {
     expect(cannedAssistantReply("Привет!")).toContain("помощник");
     expect(cannedAssistantReply("как пользоваться?")).toContain("Как пользоваться");
-    expect(cannedAssistantReply("сколько стоит max?")).toContain("13 кредитов");
+    expect(cannedAssistantReply("сколько стоит max?")).toContain("10 кредитов");
+    expect(cannedAssistantReply("сколько стоит max?")).toContain("12 кредитов");
+    expect(cannedAssistantReply("какие лимиты бесплатно?")).toContain("2 обычных фото");
     expect(cannedAssistantReply("какие лимиты бесплатно?")).toContain("10 сообщений помощника");
     expect(cannedAssistantReply("придумай образ пирата на закате")).toBeNull();
     expect(cannedAssistantReply("привет", "prompt")).toBeNull();
@@ -365,11 +376,11 @@ describe("public generator slice 2", () => {
     const lostSecond = await call({ recipeId: "couple", resource: "paid", paidLevel: "max", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: null, hasSecondPhoto: true });
     expect(lostSecond.status).toBe(400);
     expect((await lostSecond.json()).error_code).toBe("upload_missing");
-    // Removed tiers reject before any job, boss (3005) included;
-    // one photo on Muse still works.
+    // Pair cannot be free and quality is removed, boss (3005) included;
+    // one ordinary photo on Muse still works.
     const pairFree = await call({ recipeId: "couple", resource: "free_rolling", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true, pairConsent: true });
     expect(pairFree.status).toBe(400);
-    expect((await pairFree.json()).error_code).toBe("model_removed");
+    expect((await pairFree.json()).error_code).toBe("pair_not_free");
     const pairQuality = await call({ recipeId: "couple", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true, secondImageDataUrl: woman, hasSecondPhoto: true, pairConsent: true });
     expect(pairQuality.status).toBe(400);
     expect((await pairQuality.json()).error_code).toBe("model_removed");
@@ -389,10 +400,11 @@ describe("public generator slice 2", () => {
     expect(body.job.prompt_snapshot).toContain("A man remains a man and a woman remains a woman");
     expect(body.job.prompt_snapshot).toContain("Never swap their faces, genders or identities");
     expect(body.job.prompt_snapshot).not.toContain("invented");
-    // Romantic evening (Selena soft pair look): Muse, even one photo.
-    const romanticFree = await call({ recipeId: "romantic_evening", resource: "free_rolling", imageDataUrl: man, hasPhoto: true });
-    expect(romanticFree.status).toBe(400);
-    expect((await romanticFree.json()).error_code).toBe("model_removed");
+    // Romantic evening with one input is an ordinary Muse photo, so
+    // it may use a free slot; only a pair from two inputs is paid-only.
+    const romanticFree = await call({ recipeId: "romantic_evening", resource: "free_rolling", paidLevel: "max", imageDataUrl: man, hasPhoto: true });
+    expect(romanticFree.status).toBe(202);
+    expect((await romanticFree.json()).job.kind).toBe("paid_clean");
     const romanticQuality = await call({ recipeId: "romantic_evening", resource: "paid", paidLevel: "quality", prompt: "client text", imageDataUrl: man, hasPhoto: true });
     expect(romanticQuality.status).toBe(400);
     expect((await romanticQuality.json()).error_code).toBe("model_removed");
@@ -405,7 +417,7 @@ describe("public generator slice 2", () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 3005, Date.now());
       const jobs = sql.exec(`SELECT COUNT(*) AS n FROM pub_generation_jobs WHERE owner_user_id=?`, u.id).toArray()[0].n;
-      expect(jobs).toBe(3); // solo Muse + pair Muse + romantic Muse; rejects created none
+      expect(jobs).toBe(4); // solo + pair + romantic free + romantic paid; rejects created none
     });
   });
 
@@ -447,7 +459,7 @@ describe("public generator slice 2", () => {
     expect(sent).toHaveLength(2);
     expect(sent[0].text).toContain("временно закрыт");
     expect(sent[1].text).toContain("Muse Image 2");
-    expect(sent[1].text).not.toContain("бесплатные генерации");
+    expect(sent[1].text).toContain("2 обычных фото в день бесплатно");
     expect(appHtml()).toContain("bot_closed");
   });
 });
