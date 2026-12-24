@@ -1,7 +1,7 @@
 // Public contour store. All functions run inside Coordinator
 // transactionSync (single-threaded DO SQLite): check+reserve atomic.
 // Tables pub_* (migration v13). HQ tables untouched.
-import { FREE_GENERATIONS_LIMIT, FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT, GENERATION_COST_USD, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, HD_UNLOCK_CREDITS, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
+import { FREE_GENERATIONS_LIMIT, FREE_GENERATIONS_GLOBAL_DAILY_LIMIT_DEFAULT, GENERATION_COST_USD, FREE_ASSISTANT_LIMIT, ROLLING_WINDOW_MS, PACKAGES, BOSS_PAID_DAILY_LIMIT_DEFAULT, LEGACY_PHOTO_CREDIT_VALUE, REFERRAL_PAID_REWARD_CREDITS, generationCredits, resolvePaidLevel } from "./tariffs.js";
 import { isKnownRecipe, isPairRecipe } from "./recipes.js";
 import { signatureOverlayPlan } from "./signature.js";
 
@@ -251,35 +251,6 @@ export function getAssetForOwner(sql, ownerId, assetId) {
   if (asset.kind === "clean_original" && asset.status === "sealed") return { error: "forbidden_owner", status: 403 };
   if (asset.expires_at && asset.expires_at <= Date.now()) return { error: "asset_expired", status: 410 };
   return { ok: true, asset };
-}
-
-// HD unlock same photo, no regeneration. Already unlocked = free repeat.
-export function hdUnlock(sql, { ownerId, assetId, idempotencyKey, now = Date.now() }) {
-  const asset = one(sql, `SELECT * FROM pub_photo_assets WHERE id=?`, assetId);
-  if (!asset || asset.owner_user_id !== ownerId) return { error: "forbidden_owner", status: 403 };
-  const byKey = one(sql, `SELECT * FROM pub_hd_unlocks WHERE owner_user_id=? AND idempotency_key=?`, ownerId, idempotencyKey);
-  if (byKey && byKey.source_asset_id !== assetId) return { error: "idempotency_conflict", status: 409 };
-  const existing = one(sql, `SELECT * FROM pub_hd_unlocks WHERE owner_user_id=? AND source_asset_id=? AND status='unlocked'`, ownerId, assetId);
-  if (existing) return { ok: true, unlock: existing, asset: galleryAssets(sql, ownerId, asset.generation_job_id).find(a => a.kind === "hd_unlocked") || null, cached: true };
-  if (asset.kind !== "signed_preview") return { error: "validation_error", status: 400 };
-  // Referral HD credit covers the opening in full, as promised;
-  // otherwise it costs HD_UNLOCK_CREDITS star-credits.
-  const source = balance(sql, ownerId, "referral_hd_credits").available > 0 ? "referral_hd_credits"
-    : balance(sql, ownerId, "photo_credits").available >= HD_UNLOCK_CREDITS ? "photo_credits" : null;
-  if (!source) return { error: "insufficient_resource", status: 409, credits_required: HD_UNLOCK_CREDITS };
-  const amount = source === "referral_hd_credits" ? 1 : HD_UNLOCK_CREDITS;
-  const clean = one(sql, `SELECT * FROM pub_photo_assets WHERE generation_job_id=? AND kind='clean_original'`, asset.generation_job_id);
-  if (!clean) return { error: "not_found", status: 404 };
-  sql.exec(`UPDATE pub_balances SET available=available-?, updated_at=? WHERE owner_user_id=? AND resource_kind=? AND available>=?`, amount, now, ownerId, source, amount);
-  const changed = one(sql, `SELECT changes() AS c`);
-  if (!changed || changed.c !== 1) return { error: "insufficient_resource", status: 409 };
-  const unlockId = uid("hd");
-  sql.exec(`INSERT INTO pub_hd_unlocks (id, owner_user_id, source_asset_id, hd_asset_id, credit_source, status, idempotency_key, created_at, unlocked_at)
-    VALUES (?,?,?,?,?,'unlocked',?,?,?)`, unlockId, ownerId, assetId, clean.id, source, idempotencyKey, now, now);
-  sql.exec(`INSERT INTO pub_ledger (id, owner_user_id, resource_kind, operation, amount, related_type, related_id, idempotency_key, created_at)
-    VALUES (?,?,?,'consume',?,'hd_unlock',?,?,?)`, uid("led"), ownerId, source, -amount, unlockId, `hd:${unlockId}`, now);
-  sql.exec(`UPDATE pub_photo_assets SET kind='hd_unlocked', status='available' WHERE id=?`, clean.id);
-  return { ok: true, unlock: one(sql, `SELECT * FROM pub_hd_unlocks WHERE id=?`, unlockId), asset: { id: clean.id, kind: "hd_unlocked", url: "/public/api/photo/" + clean.id } };
 }
 
 export function createOrder(sql, { ownerId, packageCode, now = Date.now() }) {

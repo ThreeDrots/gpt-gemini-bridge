@@ -51,6 +51,10 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Создать · 12 ⭐");
     expect(html).toContain("Создать · бесплатно");
     expect(html).toContain("Создать · 10 ⭐");
+    expect(html).not.toContain("hd-unlock");
+    expect(html).not.toContain("7 ⭐");
+    expect(html).not.toContain("открытие старого кадра");
+    expect(html).not.toContain("data-hd");
     // Order: two windows, checkbox, button. One generator: no quality selector.
     expect(html.indexOf("Фото партнёра")).toBeLessThan(html.indexOf('id="pairConsentWrap"'));
     expect(html.indexOf('id="pairConsentWrap"')).toBeLessThan(html.indexOf('id="generate"'));
@@ -175,6 +179,70 @@ describe("public generator slice 2", () => {
     expect(legalHtml("terms")).toContain("обычное фото — 10 ⭐");
     expect(legalHtml("terms")).toContain("+5 ⭐");
     expect(legalHtml("terms")).toContain("10 сообщений помощника");
+  });
+
+  it("removed HD unlock endpoint is unavailable and does not touch balances", async () => {
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: 3010, first_name: "H" }) }, "pubtoken");
+    const testEnv = { ...env, PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken" };
+    await inTx((sql) => pub.ensureUser(sql, 3010, Date.now()));
+    const before = await inTx((sql) => pub.getBalances(sql, pub.ensureUser(sql, 3010, Date.now()).id, Date.now()));
+    const res = await handlePublicApi(new Request("https://x/public/api/assets/legacy/hd-unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+      body: "{}",
+    }), testEnv, new URL("https://x/public/api/assets/legacy/hd-unlock"), null);
+    expect(res.status).toBe(404);
+    expect((await res.json()).error_code).toBe("not_found");
+    const after = await inTx((sql) => pub.getBalances(sql, pub.ensureUser(sql, 3010, Date.now()).id, Date.now()));
+    const sideEffects = await inTx((sql) => ({
+      ledger: sql.exec(`SELECT COUNT(*) AS n FROM pub_ledger WHERE owner_user_id=?`, pub.ensureUser(sql, 3010, Date.now()).id).one().n,
+      assets: sql.exec(`SELECT COUNT(*) AS n FROM pub_photo_assets WHERE owner_user_id=?`, pub.ensureUser(sql, 3010, Date.now()).id).one().n,
+      hdUnlocks: sql.exec(`SELECT COUNT(*) AS n FROM pub_hd_unlocks WHERE owner_user_id=?`, pub.ensureUser(sql, 3010, Date.now()).id).one().n,
+    }));
+    const { server_time: _beforeTime, ...beforeStable } = before;
+    const { server_time: _afterTime, ...afterStable } = after;
+    expect(afterStable).toEqual(beforeStable);
+    expect(sideEffects).toEqual({ ledger: 0, assets: 0, hdUnlocks: 0 });
+  });
+
+  it("historical signed photo remains visible in gallery and fetchable through owner route", async () => {
+    const telegramUserId = 3011;
+    const initData = await signInitDataForTest(
+      { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: telegramUserId, first_name: "Legacy" }) }, "pubtoken");
+    const testEnv = {
+      ...env,
+      PUBLIC_TELEGRAM_BOT_TOKEN: "pubtoken",
+      PUBLIC_R2: { get: async (key) => key === "legacy/signed.jpg" ? { body: new Uint8Array([0xff, 0xd8, 0xff]), httpMetadata: { contentType: "image/jpeg" } } : null },
+    };
+    const assetId = await inTx((sql) => {
+      const u = pub.ensureUser(sql, telegramUserId, T0);
+      pub.confirmAge(sql, u.id, T0);
+      sql.exec(`INSERT INTO pub_hd_unlocks (id, owner_user_id, source_asset_id, hd_asset_id, credit_source, status, idempotency_key, created_at, unlocked_at)
+        VALUES ('legacy-hd-row', ?, 'legacy-source', 'legacy-hd-asset', 'referral_hd_credits', 'unlocked', 'legacy-hd-key', ?, ?)`, u.id, T0, T0);
+      const legacy = seedLegacyFreeJob(sql, u.id, "historical-photo", T0);
+      pub.claimGeneration(sql, { jobId: legacy.job.id, claimToken: "legacy-token", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: legacy.job.id, claimToken: "legacy-token", outcome: "success", outputUrl: "legacy/clean.jpg", signedUrl: "legacy/signed.jpg", storageProvider: "r2", now: T0 });
+      expect(done.assets[0].kind).toBe("signed_preview");
+      return done.assets[0].id;
+    });
+    const historicalHdRowBefore = await inTx((sql) => sql.exec(`SELECT * FROM pub_hd_unlocks WHERE id='legacy-hd-row'`).one());
+    const gallery = await handlePublicApi(new Request("https://x/public/api/gallery", {
+      method: "GET", headers: { "X-Telegram-Init-Data": initData },
+    }), testEnv, new URL("https://x/public/api/gallery"), null);
+    expect(gallery.status).toBe(200);
+    const galleryBody = await gallery.json();
+    expect(galleryBody.assets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: assetId, kind: "signed_preview", url: `/public/api/photo/${assetId}` }),
+    ]));
+    const photo = await handlePublicApi(new Request(`https://x/public/api/photo/${assetId}`, {
+      method: "GET", headers: { "X-Telegram-Init-Data": initData },
+    }), testEnv, new URL(`https://x/public/api/photo/${assetId}`), null);
+    expect(photo.status).toBe(200);
+    expect(photo.headers.get("Content-Type")).toContain("image/jpeg");
+    expect(new Uint8Array(await photo.arrayBuffer())).toEqual(new Uint8Array([0xff, 0xd8, 0xff]));
+    const historicalHdRowAfter = await inTx((sql) => sql.exec(`SELECT * FROM pub_hd_unlocks WHERE id='legacy-hd-row'`).one());
+    expect(historicalHdRowAfter).toEqual(historicalHdRowBefore);
   });
 
   it("upload validation: formats, heic, size", () => {

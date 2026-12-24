@@ -135,7 +135,7 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("HD unlock ticket still works; referral +5 only after friend first payment", async () => {
+  it("referral +5 is credited only after friend first payment", async () => {
     await inTx((sql) => {
       const inviter = pub.ensureUser(sql, 1006, T0);
       pub.confirmAge(sql, inviter.id, T0);
@@ -157,16 +157,23 @@ describe("public generator slice 1", () => {
       const r2 = pub.creditReferral(sql, { invitedTelegramId: 1008, referralCode: inviter.referral_code, now: T0 + 1000 });
       expect(r2).toMatchObject({ credited: false, attributed: true });
       expect(pub.creditReferral(sql, { invitedTelegramId: 1007, referralCode: inviter.referral_code, now: T0 + 25 * 3600 * 1000 }).credited).toBe(false);
-      // Existing referral tickets are preserved and still unlock old frames.
+      // Existing referral resource remains available for ordinary generation.
       sql.exec(`INSERT INTO pub_balances (owner_user_id, resource_kind, available, reserved, updated_at) VALUES (?, 'referral_hd_credits', 1, 0, ?)`, inviter.id, T0);
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(1);
-      const a = seedLegacyFreeJob(sql, inviter.id, "hd1");
-      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "test-token", now: T0 }); const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "test-token", outcome: "success", outputUrl: "https://img/3.jpg", now: T0 });
-      const unlock = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u1", now: T0 });
-      expect(unlock.asset.kind).toBe("hd_unlocked");
+      const referralGeneration = pub.createGeneration(sql, { ownerId: inviter.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "referral-generation", requestHash: "ref-h", now: T0 });
+      expect(referralGeneration.ok).toBe(true);
+      expect(referralGeneration.job.kind).toBe("paid_clean");
+      expect(referralGeneration.job.resource_kind).toBe("paid_referral");
+      expect(referralGeneration.job.paid_level).toBe("max");
+      expect(referralGeneration.job.credit_amount).toBe(1);
+      expect(sql.exec(`SELECT resource_kind, operation, amount, related_type FROM pub_ledger WHERE owner_user_id=? AND related_id=?`, inviter.id, referralGeneration.job.id).toArray()).toEqual([
+        { resource_kind: "referral_hd_credits", operation: "reserve", amount: -1, related_type: "generation_job" },
+      ]);
+      const referralDuplicate = pub.createGeneration(sql, { ownerId: inviter.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "referral-generation", requestHash: "ref-h", now: T0 + 1 });
+      expect(referralDuplicate.cached).toBe(true);
+      expect(referralDuplicate.job.id).toBe(referralGeneration.job.id);
+      expect(sql.exec(`SELECT COUNT(*) AS n FROM pub_ledger WHERE owner_user_id=? AND resource_kind='referral_hd_credits' AND related_type='generation_job'`, inviter.id).one().n).toBe(1);
       expect(pub.getBalances(sql, inviter.id, T0).referral_hd_credits).toBe(0);
-      const repeat = pub.hdUnlock(sql, { ownerId: inviter.id, assetId: done.assets[0].id, idempotencyKey: "u2", now: T0 });
-      expect(repeat.cached).toBe(true);
     });
   });
 
@@ -244,7 +251,7 @@ describe("public generator slice 1", () => {
     });
   });
 
-  it("old 7-star order snapshot still fulfills; old frame unlock costs 7", async () => {
+  it("old 7-star order snapshot still fulfills without restoring HD unlock", async () => {
     await inTx((sql) => {
       const u = pub.ensureUser(sql, 2007, T0);
       pub.confirmAge(sql, u.id, T0);
@@ -253,16 +260,11 @@ describe("public generator slice 1", () => {
       pub.applySuccessfulPayment(sql, { ownerId: u.id, invoicePayload: "puborder:order_old_7", currency: "XTR", totalAmount: 7, telegramPaymentChargeId: "charge_old_7", now: T0 });
       expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
       expect(pub.createGeneration(sql, { ownerId: u.id, prompt: "x", resource: "paid", paidLevel: "max", idempotencyKey: "max7", requestHash: "h", now: T0 }).error).toBe("insufficient_resource");
-      const a = seedLegacyFreeJob(sql, u.id, "u7free");
-      pub.claimGeneration(sql, { jobId: a.job.id, claimToken: "ct7", now: T0 });
-      const done = pub.finishGeneration(sql, { jobId: a.job.id, claimToken: "ct7", outcome: "success", outputUrl: "https://img/7.jpg", now: T0 });
-      const unlock = pub.hdUnlock(sql, { ownerId: u.id, assetId: done.assets[0].id, idempotencyKey: "u7unlock", now: T0 });
-      expect(unlock.asset.kind).toBe("hd_unlocked");
-      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(0);
-      const b = seedLegacyFreeJob(sql, u.id, "u7free2");
-      pub.claimGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", now: T0 });
-      const done2 = pub.finishGeneration(sql, { jobId: b.job.id, claimToken: "ct7b", outcome: "success", outputUrl: "https://img/8.jpg", now: T0 });
-      expect(pub.hdUnlock(sql, { ownerId: u.id, assetId: done2.assets[0].id, idempotencyKey: "u7unlock2", now: T0 }).error).toBe("insufficient_resource");
+      const legacy = seedLegacyFreeJob(sql, u.id, "u7free");
+      pub.claimGeneration(sql, { jobId: legacy.job.id, claimToken: "ct7", now: T0 });
+      const done = pub.finishGeneration(sql, { jobId: legacy.job.id, claimToken: "ct7", outcome: "success", outputUrl: "https://img/7.jpg", now: T0 });
+      expect(done.assets[0].kind).toBe("signed_preview");
+      expect(pub.getBalances(sql, u.id, T0).photo_credits).toBe(7);
     });
   });
 

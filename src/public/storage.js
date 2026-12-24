@@ -6,7 +6,8 @@
 // separately in R2 with overlay plan metadata, mini-app renders the band,
 // signature_status='overlay_plan_only' until a raster pipeline (WASM resvg
 // or Images draw with pre-rendered PNG overlay) is wired. Clean original is
-// always stored separately and sealed until HD unlock.
+// always stored separately for historical compatibility; the public app no
+// longer exposes a paid unlock flow for signed legacy previews.
 import { signatureOverlayPlan, compositeSignature } from "./signature.js";
 
 export async function storeGenerationOutput({ env = {}, jobId, ownerId, outputUrl, outputBytes = null, contentType: bytesContentType = null, kind, botUsername, fetchImpl = globalThis.fetch }) {

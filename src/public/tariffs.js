@@ -19,8 +19,6 @@ export const BOSS_PAID_DAILY_LIMIT_DEFAULT = 50;
 export const SINGLE_PHOTO_CREDITS = 10;
 export const PAIR_PHOTO_CREDITS = 12;
 export const REFERRAL_PAID_REWARD_CREDITS = 5;
-// Opening a signed legacy frame clean (same 512x512, no regeneration).
-export const HD_UNLOCK_CREDITS = 7;
 // Migration v22 conversion for balances bought under the old tariff
 // (1 photo credit = 1 clean HD photo). Keep the historical conversion;
 // it is not the current single-photo price.

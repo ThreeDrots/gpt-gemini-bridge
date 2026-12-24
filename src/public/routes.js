@@ -296,12 +296,6 @@ export async function handlePublicApi(request, env, url, ctx = null) {
       if (!tgRes.ok) return json({ ok:false, error_code:"send_failed" },502);
       return json({ ok:true, sent:true });
     }
-    const hd = path.match(/^\/assets\/([^/]+)\/hd-unlock$/);
-    if (hd && request.method === "POST") {
-      const limited = await rateGate(env, ownerId, "hd_unlock", 20); if (limited) return limited;
-      const r = await publicCall(env, "hdUnlock", { ownerId, assetId: hd[1], idempotencyKey: request.headers.get("Idempotency-Key") || crypto.randomUUID() });
-      return json({ ok: true, ...r });
-    }
     if (path === "/orders" && request.method === "POST") {
       const limited = await rateGate(env, ownerId, "orders", 20); if (limited) return limited;
       const pkg = PACKAGES[body.packageCode];
