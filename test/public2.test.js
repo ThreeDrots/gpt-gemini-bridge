@@ -193,7 +193,7 @@ describe("public generator slice 2", () => {
     expect(html).toContain("1024/Math.max");
     expect(html).toContain("результат неизвестен");
     expect(html).not.toContain("Не получилось, ресурс не списан");
-    expect(legalHtml("privacy")).toContain("Meta Muse Image 2");
+    expect(legalHtml("privacy")).not.toContain("Meta Muse Image 2");
     expect(legalHtml("privacy")).not.toContain("Replicate");
     expect(legalHtml("terms")).toContain("Бесплатно: 2 обычных фото в день");
     expect(legalHtml("terms")).toContain("обычное фото — 10 ⭐");
