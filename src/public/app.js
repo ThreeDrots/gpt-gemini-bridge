@@ -49,17 +49,17 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 .rwCard{position:relative;flex:0 0 min(60vw,290px);aspect-ratio:3/4;max-height:40dvh;border-radius:22px;overflow:hidden;scroll-snap-align:center;border:2px solid transparent;background:var(--card);cursor:pointer;margin:auto 0}
 .rwCard.active{border-color:var(--gold)}
 .rwCard img{width:100%;height:100%;object-fit:contain;object-position:center center;background:#0d0a14;display:block}
-.rwPanel{margin-top:auto;background:#171221;border-top:1px solid #342a45;border-radius:26px 26px 0 0;padding:12px 14px calc(12px + env(safe-area-inset-bottom,0px));overflow-y:auto;max-height:62dvh;box-shadow:0 -16px 44px rgba(0,0,0,.45)}
-.rwTitleRow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:0 2px 4px}.rwTitleRow h3{margin:0;font-family:Georgia,serif;font-size:20px;line-height:1.15;color:var(--gold)}.rwPanelPrice{color:var(--gold);font-weight:900;font-size:16px;white-space:nowrap;padding-top:2px}.rwCountLine{color:var(--muted);font-size:13px;font-weight:700;margin:0 2px 6px}.rwDesc{font-size:14px;line-height:1.35;color:#ffffff;margin:0 2px 10px}
+.rwPanel{margin-top:auto;background:#171221;border-top:1px solid #342a45;border-radius:22px 22px 0 0;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));overflow-y:auto;max-height:46dvh;box-shadow:0 -10px 28px rgba(0,0,0,.38)}
+.rwTitleRow{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:0 2px 4px}.rwTitleRow h3{margin:0;font-family:Georgia,serif;font-size:18px;line-height:1.12;color:var(--gold)}.rwPanelPrice{color:var(--gold);font-weight:900;font-size:16px;white-space:nowrap;padding-top:2px}.rwCountLine{color:var(--muted);font-size:13px;font-weight:700;margin:0 2px 6px}.rwDesc{font-size:12px;line-height:1.3;color:#ffffff;margin:0 2px 6px}
 #recipeWindow #createControls{display:grid;grid-template-columns:92px 1fr;gap:10px 12px;align-items:center}
 #recipeWindow #photoLabel,#recipeWindow #prompt{display:none}
 #recipeWindow #photoSlots{grid-column:1;margin:0}
-#recipeWindow #photoSlots:not(.pair) .photoSlot{width:92px;height:92px;min-height:92px;border-radius:20px;border-style:dashed}
+#recipeWindow #photoSlots:not(.pair) .photoSlot{width:76px;height:76px;min-height:76px;border-radius:20px;border-style:dashed}
 #recipeWindow #photoSlots:not(.pair) .slotEmpty{flex-direction:column;padding:6px}
 #recipeWindow #photoSlots:not(.pair) .slotIcon{font-size:34px;line-height:1}
 #recipeWindow #photoSlots:not(.pair) .slotEmpty b{font-size:12px}
 #recipeWindow #photoSlots.pair{grid-column:1/-1}
-#recipeWindow #uploadHint{grid-column:2;display:flex;flex-direction:column;justify-content:center;align-self:stretch;min-height:92px;gap:4px;text-align:left}
+#recipeWindow #uploadHint{grid-column:2;display:flex;flex-direction:column;justify-content:center;align-self:stretch;min-height:76px;gap:3px;text-align:left}
 #recipeWindow #photoSlots.pair~#uploadHint{grid-column:1/-1}
 #uploadHint{display:none}
 #uploadHint{text-align:left;align-self:center}#uploadHint b{font-size:16px}
@@ -68,7 +68,7 @@ nav{padding:8px 6px calc(8px + env(safe-area-inset-bottom,0px))}nav button{backg
 #recipeWindow #generate{width:100%;background:#35c759;color:#07130b;border-radius:18px;padding:14px;font-size:17px}
 #recipeWindow #generate:disabled{opacity:.45}
 #ageGate{display:none;position:static;margin:12px 0;background:#1b1626;border:1px solid var(--gold);border-radius:24px;padding:18px}#ageGate.open{display:block}#ageGate h3{margin:0 0 8px;font-family:Georgia,serif;font-size:24px;color:var(--gold)}#ageGate label{display:flex;gap:10px;align-items:flex-start;line-height:1.4;margin:14px 0;cursor:pointer}#ageGate input{width:22px;height:22px;flex:0 0 auto;margin:0;accent-color:var(--gold)}#ageConfirmBtn{width:100%}#ageConfirmBtn:disabled{opacity:.45}
-@media(max-height:700px){.rwCard{max-height:34dvh}.rwPanel{max-height:60dvh}}#recipeWindow #generateWrap{position:sticky;bottom:0;background:#171221;padding:8px 0 2px;z-index:2}
+@media(max-height:700px){.rwCard{max-height:34dvh}.rwPanel{max-height:46dvh}}#recipeWindow #generateWrap{position:sticky;bottom:0;background:#171221;padding:8px 0 2px;z-index:2}
 </style></head><body>
 <div id="homehead"><div id="hero"><div class="heroTitle"><h1>Фото генератор &Dr</h1><div class="sub">🛡 Твоё лицо сохраняется</div></div></div>
 <div class="cta"><button onclick="document.getElementById('photo').click()">⬆ Загрузить фото</button><button class="ghost" onclick="document.getElementById('prompt').scrollIntoView({behavior:'smooth'})">✎ Описать образ</button></div>
