@@ -63,6 +63,10 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Создать · 12 ⭐");
     expect(html).toContain("Создать · бесплатно");
     expect(html).toContain("Создать · 10 ⭐");
+    expect(html).toContain("2 обычных фото в день, пара не входит");
+    expect(html).toContain('data-buy="stars_10"');
+    expect(html).toContain('data-buy="stars_12"');
+    expect(html).toContain('data-buy="stars_100"');
     expect(html).not.toContain("hd-unlock");
     expect(html).not.toContain("Чистое HD");
     expect(legalHtml("privacy")).not.toContain("Muse");
