@@ -5,7 +5,7 @@ import * as pub from "../src/public/store.js";
 import { validateUpload } from "../src/public/upload.js";
 import { storeGenerationOutput } from "../src/public/storage.js";
 import { assistantAvailable, askAssistant, cannedAssistantReply } from "../src/public/assistant.js";
-import { appHtml, legalHtml, RECIPES } from "../src/public/app.js";
+import { appHtml, legalHtml, RECIPES, profileVisibility } from "../src/public/app.js";
 import { handlePublicApi, handlePublicWebhook, processGenerationJob } from "../src/public/routes.js";
 import { signInitDataForTest } from "../src/public/init-data.js";
 import { SHOWCASE_IMAGES } from "../src/public/images.js";
@@ -31,6 +31,17 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Фото генератор &Dr");
     expect(html).toContain("telegram-web-app.js");
     expect(html).toContain("mainGrid");
+    expect(profileVisibility(false)).toEqual({ showPrices: true, showPackages: true, showBossStats: false });
+    expect(profileVisibility(true)).toEqual({ showPrices: false, showPackages: false, showBossStats: true });
+    expect(html).toContain('id="botStats" class="muted" style="display:none;');
+    expect(html).toContain("object-fit:contain;object-position:center center");
+    expect(html).toContain("#recipeWindow #uploadHint{grid-column:2;display:flex;");
+    expect(html).toContain("min-height:92px");
+    expect(RECIPES.find(r => r.id === "man_tennis").img).toBe("/public/img/man-tennis.jpg");
+    expect(RECIPES.find(r => r.id === "woman_tennis").img).toBe("/public/img/woman-tennis.jpg");
+    expect(RECIPES.filter(r => r.tab === "men").every(r => !r.img.includes("woman-"))).toBe(true);
+    expect(SHOWCASE_IMAGES["man-tennis"]).not.toBe(SHOWCASE_IMAGES["woman-tennis"]);
+    expect(SHOWCASE_IMAGES["woman-new-year-red-velvet"]).not.toBe(SHOWCASE_IMAGES["woman-business-selfie"]);
     // Heads fully in frame on the 4:3 main grid: per-card object-position
     expect(html).toContain('object-position:center ');
     expect(html).toContain('id="photoSlots" class="photoSlots"');
