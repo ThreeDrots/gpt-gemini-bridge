@@ -64,6 +64,10 @@ describe("public generator slice 2", () => {
     expect(html).toContain("Создать · бесплатно");
     expect(html).toContain("Создать · 10 ⭐");
     expect(html).not.toContain("hd-unlock");
+    expect(html).not.toContain("Чистое HD");
+    expect(legalHtml("privacy")).not.toContain("Muse");
+    expect(legalHtml("privacy")).not.toContain("Image 2");
+    expect(html).toContain("Мне есть 18 лет");
     expect(html).not.toContain("7 ⭐");
     expect(html).not.toContain("открытие старого кадра");
     expect(html).not.toContain("data-hd");
