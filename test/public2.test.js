@@ -35,7 +35,8 @@ describe("public generator slice 2", () => {
     expect(profileVisibility(true)).toEqual({ showPrices: false, showPackages: false, showBossStats: true });
     expect(html).toContain('id="botStats" class="muted" style="display:none;');
     expect(html).toContain("object-fit:contain;object-position:center center");
-    expect(html).toContain("max-height:46dvh");
+    expect(html).toContain("max-height:62dvh");
+    expect(html).toContain("max-height:60dvh");
     expect(html).toContain("min-height:76px;gap:3px;");
     expect(html).toContain("font-size:12px;line-height:1.3;color:#ffffff;margin:0 2px 6px");
     expect(html).toContain("#recipeWindow #uploadHint{grid-column:2;display:flex;");
