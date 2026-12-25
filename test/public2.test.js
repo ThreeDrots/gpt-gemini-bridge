@@ -37,10 +37,9 @@ describe("public generator slice 2", () => {
     expect(html).toContain("object-fit:contain;object-position:center center");
     expect(html).toContain("max-height:62dvh");
     expect(html).toContain("max-height:60dvh");
-    expect(html).toContain("min-height:76px;gap:3px;");
     expect(html).toContain("font-size:12px;line-height:1.3;color:#ffffff;margin:0 2px 6px");
-    expect(html).toContain("#recipeWindow #uploadHint{grid-column:2;display:flex;");
-    expect(html).toContain("min-height:92px");
+    expect(html).toContain("#recipeWindow #photoSlots:not(.pair) .photoSlot{width:76px;height:76px;min-height:76px;");
+    expect(html).toContain("#recipeWindow #uploadHint{grid-column:2;display:flex;flex-direction:column;justify-content:center;align-self:stretch;min-height:76px;gap:3px;");
     expect(RECIPES.find(r => r.id === "man_tennis").img).toBe("/public/img/man-tennis.jpg?v=2");
     expect(RECIPES.find(r => r.id === "woman_new_year_red_velvet").img).toBe("/public/img/woman-new-year-red-velvet.jpg?v=2");
     expect(RECIPES.find(r => r.id === "woman_tennis").img).toBe("/public/img/woman-tennis.jpg");
